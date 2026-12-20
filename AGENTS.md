@@ -10,6 +10,7 @@
 
 - Read `README.md` and relevant component documentation before changing code or product behavior.
 - Work in small end-to-end slices. Identify checks, make the change, run relevant tests, inspect the resulting diff, and resolve findings before handoff.
+- Format commit subjects as `type(scope): description`, for example `fix(transport): preserve the saved port`.
 - Preserve existing work. Do not commit, push, publish, deploy, install plugins, or access real infrastructure unless explicitly authorized.
 - Prefer standard-library solutions. Pin and review dependencies when adding them.
 - Run `make check` and `make verify` before handoff. Report any check that cannot run and why.
