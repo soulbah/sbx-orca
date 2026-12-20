@@ -1,0 +1,49 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: ubuntu-latest, os: ubuntu-latest}
+          - {label: macos-latest, os: macos-15}
+          - {label: windows-latest, os: windows-latest}
+          - {label: windows-arm64, os: windows-11-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate source and portable contracts
+        shell: bash
+        run: |
+          for file in src/*.mjs; do node --check "$file"; done
+          node --test tests/native/catalog.test.mjs
+      - name: Exercise local sockets, Git, SBX and lifecycle adapters
+        if: runner.os != 'Windows'
+        run: make check
+  pages:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

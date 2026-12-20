@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "docker-sandbox",
+  "name": "Docker Sandbox",
+  "description": "Check out the project commit in Docker Sandboxes. Review creation in the Docker Sandboxes panel.",
+  "create": "{ printf '%s\\000' \"$ORCA_VM_INSTANCE_ID\" \"${ORCA_REPO_URL:-}\" \"${ORCA_REPO_REF_HEAD:-}\" \"${ORCA_REPO_PATH:-}\"; } | /usr/bin/curl -q --silent --show-error --fail --noproxy '*' --max-time 590 --unix-socket \"$HOME/.sbx-orca/recipe.sock\" -H 'Content-Type: application/octet-stream' --data-binary @- http://localhost/create",
+  "suspend": "{ printf '%s\\000' \"$ORCA_VM_INSTANCE_ID\" \"${ORCA_REPO_URL:-}\" \"${ORCA_REPO_REF_HEAD:-}\" \"${ORCA_REPO_PATH:-}\"; /bin/cat; } | /usr/bin/curl -q --silent --show-error --fail --noproxy '*' --max-time 590 --unix-socket \"$HOME/.sbx-orca/recipe.sock\" -H 'Content-Type: application/octet-stream' --data-binary @- http://localhost/suspend",
+  "resume": "{ printf '%s\\000' \"$ORCA_VM_INSTANCE_ID\" \"${ORCA_REPO_URL:-}\" \"${ORCA_REPO_REF_HEAD:-}\" \"${ORCA_REPO_PATH:-}\"; /bin/cat; } | /usr/bin/curl -q --silent --show-error --fail --noproxy '*' --max-time 590 --unix-socket \"$HOME/.sbx-orca/recipe.sock\" -H 'Content-Type: application/octet-stream' --data-binary @- http://localhost/resume",
+  "destroy": "{ printf '%s\\000' \"$ORCA_VM_INSTANCE_ID\" \"${ORCA_REPO_URL:-}\" \"${ORCA_REPO_REF_HEAD:-}\" \"${ORCA_REPO_PATH:-}\"; /bin/cat; } | /usr/bin/curl -q --silent --show-error --fail --noproxy '*' --max-time 590 --unix-socket \"$HOME/.sbx-orca/recipe.sock\" -H 'Content-Type: application/octet-stream' --data-binary @- http://localhost/destroy"
+}

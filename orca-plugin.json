@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "id": "sbx-orca",
+  "name": "sbx-orca",
+  "version": "2026.1220.1",
+  "license": "MIT",
+  "description": "Open a Git workspace or an independent folder in Docker Sandboxes with Remote Orca Server.",
+  "engines": {
+    "orca": ">=1.4.315"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "sandboxes",
+        "title": "Docker Sandboxes",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "sandboxes",
+        "icon": "blocks",
+        "text": "SBX",
+        "tooltip": "Docker Sandboxes"
+      }
+    ],
+    "vmRecipes": [
+      {
+        "path": "recipes/docker-sandbox.json"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

@@ -1,0 +1,153 @@
+#!/bin/sh
+set -eu
+
+ORCA_BIN=/opt/orca-server/bin/orca-ide
+HOME_DIR=${HOME:-/home/agent}
+case "$HOME_DIR" in
+  /*) ;;
+  *) exit 64 ;;
+esac
+STATE_DIR=$HOME_DIR/.local/share/orca-server
+PROFILE_DIR=$STATE_DIR/profile
+INSTANCE_FILE=$STATE_DIR/instance-id
+umask 077
+mkdir -p "$STATE_DIR" "$PROFILE_DIR"
+chmod 700 "$STATE_DIR" "$PROFILE_DIR"
+if [ -L "$INSTANCE_FILE" ]; then
+  exit 65
+fi
+
+if [ ! -f "$INSTANCE_FILE" ]; then
+  instance_tmp=$STATE_DIR/.instance-id.$$
+  cat /proc/sys/kernel/random/uuid > "$instance_tmp"
+  chmod 600 "$instance_tmp"
+  if ! mv -n "$instance_tmp" "$INSTANCE_FILE" 2>/dev/null; then
+    rm -f "$instance_tmp"
+  fi
+fi
+INSTANCE_ID=$(cat "$INSTANCE_FILE")
+printf '%s\n' "$INSTANCE_ID" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+chmod 600 "$INSTANCE_FILE"
+
+export ORCA_USER_DATA_PATH="$PROFILE_DIR"
+export ORCA_INSTANCE_ID="$INSTANCE_ID"
+export ORCA_SERVE_RUNTIME="orcad"
+
+validate_address() {
+  case "$1" in
+    127.0.0.1:*) ;;
+    *) return 1 ;;
+  esac
+  address_port=${1#127.0.0.1:}
+  case "$address_port" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$address_port" -ge 1 ] && [ "$address_port" -le 65535 ]
+}
+
+validate_root() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "/$1/" in
+    */../*) return 1 ;;
+  esac
+  [ "$1" != "/" ]
+}
+
+verify_git_root() {
+  [ -d "$1" ] || return 1
+  repo_root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ "$repo_root" = "$1" ]
+}
+
+reject_git_context() {
+  current=$1
+  while [ "$current" != "/" ]; do
+    if [ -e "$current/.git" ] || [ -L "$current/.git" ]; then
+      return 1
+    fi
+    parent=${current%/*}
+    [ -n "$parent" ] || parent=/
+    [ "$parent" != "$current" ] || return 1
+    current=$parent
+  done
+  return 0
+}
+
+if [ ! -x "$ORCA_BIN" ]; then
+  exit 69
+fi
+
+case "${1:-}" in
+  identity)
+    [ "$#" -eq 1 ] || exit 64
+    printf '%s\n' "$INSTANCE_ID"
+    ;;
+  status)
+    [ "$#" -eq 1 ] || exit 64
+    exec "$ORCA_BIN" status --json
+    ;;
+  pair)
+    [ "$#" -eq 2 ] || exit 64
+    validate_address "$2" || exit 64
+    exec "$ORCA_BIN" pair --address "$2" --json
+    ;;
+  start)
+    [ "$#" -eq 5 ] || exit 64
+    mode=$2
+    port=$3
+    project_root=$4
+    pairing_address=$5
+    case "$port" in
+      ''|*[!0-9]*) exit 64 ;;
+    esac
+    [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || exit 64
+    validate_root "$project_root" || exit 64
+    validate_address "$pairing_address" || exit 64
+    if [ "$mode" = recipe ]; then
+      verify_git_root "$project_root" || exit 65
+    elif [ "$mode" = mission ]; then
+      reject_git_context "$project_root" || exit 65
+      mkdir -p "$project_root"
+    else
+      exit 64
+    fi
+    tmp_dir=$(mktemp -d "$STATE_DIR/.boot.XXXXXX")
+    chmod 700 "$tmp_dir"
+    output_file=$tmp_dir/serve.out
+    # shellcheck disable=SC2329 # Cleanup is invoked through EXIT and signal traps.
+    cleanup() {
+      if [ -f "$output_file" ]; then
+        : > "$output_file"
+      fi
+      rm -rf "$tmp_dir"
+    }
+    trap cleanup EXIT
+    trap 'cleanup; exit 1' HUP INT TERM
+    nohup "$ORCA_BIN" serve --port "$port" --bind 0.0.0.0 --project-root "$project_root" --pairing-address "$pairing_address" --refuse-public --recipe-json > "$output_file" 2>/dev/null < /dev/null &
+    server_pid=$!
+    tries=0
+    while [ "$tries" -lt 90 ]; do
+      if grep -F '"pairingCode"' "$output_file" >/dev/null 2>&1; then
+        cat "$output_file"
+        exit 0
+      fi
+      if ! kill -0 "$server_pid" 2>/dev/null; then
+        exit 1
+      fi
+      size=$(wc -c < "$output_file" | tr -d ' ')
+      case "$size" in
+        ''|*[!0-9]*) exit 1 ;;
+      esac
+      [ "$size" -le 1048576 ] || exit 1
+      sleep 1
+      tries=$((tries + 1))
+    done
+    exit 1
+    ;;
+  *)
+    exit 64
+    ;;
+esac
