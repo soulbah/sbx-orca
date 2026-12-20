@@ -204,3 +204,14 @@ test('callback failures never expose raw errors', async (t) => {
   assert.deepEqual(response.json, { category: 'operation_failed' })
   assert.equal(JSON.stringify(response.json).includes('private command output'), false)
 })
+
+test('missing workspace registration returns an actionable, sanitized conflict', async (t) => {
+  const socketPath = await setup(t, {
+    bot: async () => {
+      throw Error('workspace_incomplete')
+    }
+  })
+  const response = await post(socketPath, '/v1/instances', JSON.stringify(validInput))
+  assert.equal(response.status, 409)
+  assert.deepEqual(response.json, { category: 'workspace_incomplete' })
+})

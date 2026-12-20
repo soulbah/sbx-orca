@@ -307,6 +307,7 @@ function errorResponse(error, botRoute) {
       'active_sessions',
       'identity_conflict',
       'recovery_required',
+      'workspace_incomplete',
       'stopped',
       'unknown_instance',
       'retired_instance',

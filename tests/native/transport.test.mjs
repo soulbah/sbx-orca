@@ -411,6 +411,23 @@ test('Mission verified restart restores saved loopback port and keeps saved bind
       .some((call) => call.args[2] === 'publish' || call.args[2] === 'unpublish' || call.args[1] === 'exec'),
     false
   )
+  let additions = 0
+  const missingRegistration = async (tool, args) => {
+    if (tool === 'orca' && args[0] === 'repo') {
+      if (args[1] === 'list') return JSON.stringify({ ok: true, result: { repos: [] } })
+      if (args[1] === 'add') additions++
+    }
+    return run(tool, args)
+  }
+  await assert.rejects(connect(missingRegistration, { ...state, ...result }), /workspace_incomplete/)
+  assert.equal(additions, 0)
+  for (const command of ['repo', 'worktree']) {
+    const failedLookup = async (tool, args) => {
+      if (tool === 'orca' && args[0] === command && args[1] === 'list') throw Error('private failure')
+      return run(tool, args)
+    }
+    await assert.rejects(verifyMission(failedLookup, { ...state, ...result }), /workspace_incomplete/)
+  }
 })
 
 test('Mission installation mismatch fails before port or environment mutation', async () => {

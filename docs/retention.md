@@ -17,3 +17,9 @@ Deletion is available in the panel only for a suspended instance. Enter the exac
 If creation, resume, suspension, or deletion ends in `degraded` or another error, inspect the exact resource and keep its local record. A failed operation may leave a running sandbox. The worker will not replace or adopt a resource automatically. See [connection diagnostics](transport.md).
 
 If you remove a sandbox directly through SBX, its local instance identity is not safely transferable to a different sandbox. Keep that record and use a new instance ID for new work.
+
+## Missing workspace registration
+
+On `workspace_incomplete`, pause new dispatches and check the paired environment, remote project and worktree selector. Retry status after restoring connectivity. If the registration is missing, keep the sandbox and back up your files. Adding the same path again can assign a different project ID. The plugin refuses to replace the saved binding.
+
+Restore the original Orca registration from a trusted backup if available. Otherwise, create a separate instance and verify the recovered work before retiring the original.

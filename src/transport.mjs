@@ -590,7 +590,13 @@ async function waitSavedEnvironment(run, environmentId, name, runtimeId, install
 
 async function findWorkspace(run, st) {
   const response = json(
-    await command(run, 'orca', ['repo', 'list', '--environment', st.environmentId, '--json'], 30000)
+    await command(
+      run,
+      'orca',
+      ['repo', 'list', '--environment', st.environmentId, '--json'],
+      30000,
+      'workspace_incomplete'
+    )
   )
   const repos = response?.result?.repos
   if (
@@ -615,7 +621,8 @@ async function readWorktree(run, st, repoId) {
       run,
       'orca',
       ['worktree', 'list', '--repo', `id:${repoId}`, '--environment', st.environmentId, '--json'],
-      30000
+      30000,
+      'workspace_incomplete'
     )
   )
   const result = response?.result
@@ -635,6 +642,8 @@ async function readWorktree(run, st, repoId) {
 async function ensureWorkspace(run, st) {
   let repoId = await findWorkspace(run, st)
   if (!repoId) {
+    // Orca may assign a new repo ID on add. Never replace a saved binding.
+    if (st.workspaceSelector) fail('workspace_incomplete')
     const args = [
       'repo',
       'add',
