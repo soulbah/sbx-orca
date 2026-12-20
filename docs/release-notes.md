@@ -2,12 +2,12 @@
 
 | Component | Requirement |
 | --- | --- |
-| Orca Desktop | macOS, version 1.4.315 or later. The worker needs permission to run host commands and save plugin settings. |
-| Docker Sandboxes | Local SBX 0.57.0 with a signed-in account and a configured network policy. |
-| Server kit | Linux amd64 or arm64, writable sandbox home and outbound access to the release assets. |
-| Workspace | Git on the host and in the sandbox. The requested commit must be reachable over HTTPS. |
-| Mission | A stable instance ID. No Git repository required. |
+| Orca Desktop | macOS with Orca 1.4.315 or later. |
+| Docker Sandboxes | Local `sbx` with environment files and detached execution. Tested with v0.57.0. |
+| Orca Server kit | Bundled kit targets Linux amd64 and arm64 and pins Orca Server `1.4.315`. |
+| Workspace | An HTTPS origin and full commit ID supplied by Orca or a bot. The sandbox must be able to fetch that commit. |
+| Mission | Stable instance ID. No Git repository required. |
 
-The plugin uses the macOS Unix socket client and standard executable locations. If Orca cannot find SBX, check that the Docker Sandboxes installer has placed `sbx` in `/opt/homebrew/bin` or `/usr/local/bin`.
+The worker searches standard macOS and system executable directories for `sbx`, `git`, and `orca`. If it cannot find SBX, check that the executable is installed under `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin`, and is not writable by group or other users.
 
-Orca updates the source from the catalog. Keep the saved SBX files and the private `~/.sbx-orca` directory across updates. A modified kit or changed file hash blocks reuse until the inputs match again.
+Keep the saved SBX files and private `~/.sbx-orca` data available across updates. Changed file contents or kit contents change the profile and can block reuse of an existing instance until its original inputs are restored.

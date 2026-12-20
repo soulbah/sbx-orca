@@ -1,38 +1,30 @@
-# Verify an installation
+# Release verification
 
-## Before a release
+## Local checks
 
-Use a separate Orca profile and a Docker Sandboxes account configured for disposable tests. Check `sbx ls` before and after each run. Keep pairing codes and raw CLI output out of reports.
-
-Run these checks from a source checkout on macOS.
+Run the repository checks from a source checkout on macOS with the Orca CLI available:
 
 ```sh
+make check
 make verify
-orca plugin inspect .
 ```
 
-The manifest declares a trusted worker, private plugin storage, one panel, a status bar item and one VM Recipe. The offline checks exercise the panel and local socket without provisioning a sandbox.
+These checks cover native adapters, plugin packaging, and local integration tests. They do not prove that the community catalog lists, installs, or updates a release.
 
-## Workspace
+## Catalog acceptance in Orca
 
-Use a repository that the sandbox can fetch without private credentials. For a reproducible check, use the public example below.
-
-```sh
-git ls-remote https://github.com/octocat/Hello-World.git HEAD
-```
-
-Open the matching checkout in Orca. Choose the Docker Sandbox Recipe, inspect the plan and approve creation. Compare `git rev-parse HEAD` in the remote workspace with the requested commit. Reopen the same workspace and confirm that the sandbox ID is unchanged.
+Use a disposable Orca profile and disposable SBX resources. For each release, verify from Orca that the community catalog can discover the exact plugin listing, install it, and update it. Run both Workspace and Mission through the catalog-installed plugin. A folder install covers packaging only.
 
 ## Mission
 
-Choose a fresh Mission ID. Cancel the first plan and confirm no sandbox appears. Request the same ID again and approve creation. Confirm the remote folder has no Git repository. Select **Create / reuse** again and compare the sandbox ID, environment and workspace selector.
+Choose a fresh Mission ID and synthetic SBX inputs. Request creation and cancel the manual plan. Confirm no sandbox was created. Request it again, inspect and approve the plan, then confirm the instance reaches `ready`. Reuse the ID and check the recorded sandbox identity. Stop the sandbox externally, verify that inspection leaves it stopped, then resume explicitly.
 
-## Restart and cleanup
+## Workspace
 
-Close all sessions on the disposable instances and verify the exact IDs before stopping them in SBX. Check that inspection leaves them stopped. Resume each from Orca. Verify the same Git commit or Mission folder and confirm the Mission endpoint still uses the original loopback port.
+Use a disposable repository reachable over HTTPS and a full commit ID. Choose **Docker Sandbox** from Orca's VM Recipe menu, review the plan, and approve creation. Compare the remote checkout's origin and commit with the requested values. Reopen the same workspace and confirm that it retains its sandbox identity and commit.
 
-Follow [cleanup safeguards](retention.md) for each disposable instance. Record the Orca and SBX versions and the outcome of each step. A successful adapter test alone does not establish that the Desktop workspace picker or public catalog works.
+## Automation and cleanup
 
-## Verified combination
+Before authorization, verify that a bot receives `approval_required`. Authorize two different configurations, then have a local bot [request both targets and start workers](automation.md) without interaction. Check actual worker output, working directory and Git HEAD. Suspend and resume both instances. Compare the sandbox IDs, selectors and contents of a test file before and after restart. Confirm that changing the ordered files or plan requires renewed authorization. Follow [recovery and cleanup](retention.md): stop new work, back up needed files outside the sandbox, verify exact IDs, and check resulting state after suspend, resume, or deletion.
 
-With SBX 0.57.0 and Orca 1.4.315 on Apple silicon, the native adapters create and reconnect both kinds of instance. After an external stop, Workspace returns a fresh pairing code and preserves the exact remote Git commit. The client must consume the new code. Mission restores the existing environment, folder and loopback endpoint. Cleanup uses the native SBX controls.
+Record observed Orca and SBX versions and outcomes for each step. Do not claim catalog readiness from source checks or a folder install alone.

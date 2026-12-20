@@ -2,18 +2,18 @@
 
 ## Resume after an external stop
 
-Confirm the sandbox name and ID in SBX before recovery. In **Sandbox Workspaces**, enter the Mission ID and choose **Resume**. For a Git workspace, use Orca’s Recipe resume action. A status check or ordinary reuse never restarts a stopped sandbox.
+Confirm the sandbox name and exact ID in SBX before recovery. In **Sandbox Workspaces**, inspect a Mission, then choose **Resume** if stopped. Use Orca Recipe controls for a Git workspace created from a project. For a bot-created workspace, use **Resume workspace** or send a `resume` request. A status check or ordinary reuse does not restart a stopped sandbox.
 
-The worker checks the same sandbox, server installation and remote folder. A Mission also keeps its environment and workspace selector. If its previous loopback port is in use, identify the listener before retrying. Workspace checks the original commit again.
+Resume verifies the same sandbox ID, server installation, remote folder, and saved configuration. Workspace also verifies its original Git origin and commit. Mission keeps its existing Orca environment and workspace selector. If the saved loopback port is occupied, identify and resolve the conflict before retrying.
 
-## Suspension and removal
+## Suspend and delete
 
-A Recipe suspension or removal request leaves the sandbox and its data in place. The plugin cannot prevent a concurrent Orca dispatch or SBX restart during cleanup. Closing Orca or uninstalling the plugin also leaves the sandbox in SBX.
+Suspension requires the recorded sandbox identity, no SBX sessions, and no active Orca terminals or agents observed for the instance. Recipe suspension follows the same checks. These checks cannot prevent an external Orca dispatch or SBX restart from racing with the operation. Stop new work and verify the resulting state.
 
-Before removing an instance with native SBX controls, save any work outside the sandbox, close sessions and prevent new work from starting. Verify the exact sandbox ID and check retained volumes. Removing a sandbox can permanently erase its filesystem and scoped secrets.
+Deletion is available in the panel only for a suspended instance. Enter the exact sandbox ID and confirm that work has been saved and validated. The worker checks that the same sandbox is stopped and has no SBX sessions before removing it. Removal can permanently erase sandbox data. Back up needed files outside the sandbox first, and verify the exact ID before confirming.
 
-Native removal leaves a local identity record. The plugin refuses to reuse that ID for a different sandbox. Use a new ID for new work.
+## Interrupted operations
 
-## Interrupted operation
+If creation, resume, suspension, or deletion ends in `degraded` or another error, inspect the exact resource and keep its local record. A failed operation may leave a running sandbox. The worker will not replace or adopt a resource automatically. See [connection diagnostics](transport.md).
 
-If creation or restart ends in `degraded`, inspect the exact resource before taking further action. A failed operation can leave a running sandbox. The worker does not replace it automatically. See [connection diagnostics](transport.md).
+If you remove a sandbox directly through SBX, its local instance identity is not safely transferable to a different sandbox. Keep that record and use a new instance ID for new work.

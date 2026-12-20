@@ -2,43 +2,38 @@
 
 ![Sandbox Workspaces for Docker Sandboxes](assets/cover.png)
 
-Open an Orca workspace inside Docker Sandboxes. Review the native SBX plan in Orca, approve it and let the plugin start Remote Orca Server and connect over loopback.
+Open a Git checkout or an independent folder in Docker Sandboxes. Orca connects to the remote workspace automatically. Review each creation in the sidebar or [authorize specific configurations for bots](docs/automation.md).
 
 | Choose | When you want |
 | --- | --- |
-| **Workspace** | A checkout of the exact Git commit from an existing Orca project. Uncommitted edits stay local. |
-| **Mission** | An independent folder without a repository. Reuse the Mission ID to return to the same folder. |
+| **Workspace** | A remote checkout of the Git commit selected in Orca. Uncommitted local changes stay on the host. |
+| **Mission** | An independent folder without Git. Reuse its Mission ID to return to the same instance. |
 
 ## Install
 
-On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Search the community catalog for **Sandbox Workspaces** by **soulbah**. Review the worker permissions and install the plugin. Orca runs the source directly.
-
-Check the [catalog listing](https://orca.dev/plugins/soulbah/sbx-orca) for the plugin ID `soulbah.sbx-orca`.
+On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Find [Sandbox Workspaces by soulbah](https://orca.dev/plugins/soulbah/sbx-orca) in the community catalog, review the permissions and install it.
 
 ## Why Orca shows “Full access”
 
-The worker runs on your Mac with your account’s permissions. It calls Docker Sandboxes to manage the sandbox, Git to identify your project revision and Orca to connect the remote workspace. The sandbox isolates the workload. It does not restrict the host worker.
+The trusted worker runs on your Mac with your account's permissions and invokes local `sbx`, `git`, and `orca` commands. Sandbox isolation applies to the remote workload. Review the complete SBX plan and every supplied file before approving creation.
 
-- **Before creation**, review the plan in the sidebar. Approval applies once. Cancel to leave the sandbox uncreated.
-- **By default**, the shell starts without a host project mount. Check any mounts your own SBX files add.
-- **On connection**, the server uses a loopback port. The plugin keeps instance records under `~/.sbx-orca` and leaves pairing codes out of those records.
+- The empty configuration uses a shell with no host project mount. Supplied SBX files can add mounts and other permissions. Inspect them and the final plan.
+- New instances require manual plan review by default. Persistent automation requires explicit authorization of a previewed saved configuration. See [automation](docs/automation.md).
+- Instance records live under `~/.sbx-orca`. Pairing codes are returned only for the manual Workspace flow and are not saved in instance records.
+- External Orca work or SBX restarts can race with suspension and removal checks. Back up work outside the sandbox before deletion.
 
 [Inspect the worker source](src/worker.mjs) · [Review host commands](src/host.mjs) · [Security policy](SECURITY.md)
 
 ## First connection
 
-1. Open **Sandbox Workspaces** in the sidebar. Leave the file list empty to use a shell with the bundled Orca Server kit.
-2. Enter `shell-01` under **Mission** and select **Create / reuse**.
-3. Review the plan under **Pending approvals and activity**. Approve only the files, mounts and permissions you expect.
-4. When the instance shows `ready`, use the environment and workspace listed under **Instances**.
-
-For Git, select the **Docker Sandbox** VM Recipe in an existing project. Review its plan in the same panel. [Workspace and Mission guide](docs/recipe.md)
-
-The plugin preserves stopped instances until you explicitly resume them. Suspension and deletion remain under native SBX control. [Recovery and cleanup](docs/retention.md)
+1. Open **Sandbox Workspaces** in the sidebar and save an ordered list of absolute SBX file paths, or leave it empty for the shell default.
+2. For a Mission, enter a stable ID and choose **Create / reuse**. Review and approve the displayed plan.
+3. For a Git Workspace, choose **Docker Sandbox** from the project's VM Recipe menu, then review and approve its plan in the sidebar.
+4. Open the instance when it reaches `ready`. Inspect and resume stopped instances with the explicit controls described in [recovery and cleanup](docs/retention.md).
 
 ## Guides
 
-- [Use your SBX files](docs/sbx.md) and [inspect the server kit](docs/kits.md)
-- [Diagnose a connection](docs/transport.md)
-- [Compatibility](docs/release-notes.md) and [verification](docs/e2e.md)
+- [Workspace and Mission](docs/recipe.md), [native SBX files](docs/sbx.md), and [server kit](docs/kits.md)
+- [Automation](docs/automation.md) and [connection diagnostics](docs/transport.md)
+- [Compatibility](docs/release-notes.md) and [release verification](docs/e2e.md)
 - [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
