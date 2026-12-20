@@ -601,6 +601,15 @@ export default function Panel() {
         </Stack>
       ) : null}
 
+      {snapshot && snapshot.instances.length > 0 ? (
+        <Stack gap="sm">
+          <Heading level={2}>Instances</Heading>
+          {snapshot.instances.map((instance, index) =>
+            renderInstance(instance, index, stateActionsDisabled)
+          )}
+        </Stack>
+      ) : null}
+
       <Card title="Mission" description="Start with an empty folder. No Git repository required.">
         <Stack gap="sm">
           <Input
@@ -764,20 +773,6 @@ export default function Panel() {
         </Stack>
       </Card>
 
-      <Stack gap="sm">
-        <Heading level={2}>Instances</Heading>
-        {snapshot === null || snapshot.instances.length === 0 ? (
-          <Text muted size="sm">
-            No instances reported.
-          </Text>
-        ) : (
-          <Stack gap="sm">
-            {snapshot.instances.map((instance, index) =>
-              renderInstance(instance, index, stateActionsDisabled)
-            )}
-          </Stack>
-        )}
-      </Stack>
     </Stack>
   )
 }
