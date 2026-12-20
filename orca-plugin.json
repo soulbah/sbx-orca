@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sbx-orca",
   "name": "Docker Sandbox Workspaces",
-  "version": "2026.1220.5",
+  "version": "2026.1220.6",
   "license": "MIT",
   "description": "Run agents in Docker Sandboxes. Start from a Git commit or an empty folder. Suspend and resume with your files intact.",
   "engines": {
@@ -60,5 +60,6 @@
       "alt": "Suspended Mission and its Resume button in the Instances section.",
       "caption": "Resume a suspended sandbox without rebuilding it."
     }
-  ]
+  ],
+  "icon": "assets/icon.png"
 }

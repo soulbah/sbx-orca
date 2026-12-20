@@ -33,14 +33,14 @@ test('release uses UTC calendar version with a real date and positive revision',
 
 test('catalog source tree contains no symlinks, compiled code or archives', async () => {
   const images = new Map(
-    [manifest.cover, ...manifest.screenshots].map(({ path, alt }, index) => {
+    [manifest.cover, ...manifest.screenshots, { path: manifest.icon, alt: "Plugin icon" }].map(({ path, alt }, index) => {
       assert.match(path, /^assets\/[a-z0-9-]+\.png$/)
       assert.ok(alt.trim())
       return [path, index]
     })
   )
   assert.equal(manifest.screenshots.length, 3)
-  assert.equal(images.size, 1 + manifest.screenshots.length)
+  assert.equal(images.size, 2 + manifest.screenshots.length)
   let total = 0
   async function check(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -54,11 +54,12 @@ test('catalog source tree contains no symlinks, compiled code or archives', asyn
         const key = path.split(sep).join('/')
         if (images.has(key)) {
           const cover = images.get(key) === 0
+          const icon = key === manifest.icon
           assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
           assert.equal(bytes.toString('ascii', 12, 16), 'IHDR')
-          assert.ok(bytes.readUInt32BE(16) >= (cover ? 800 : 1280))
-          assert.ok(bytes.readUInt32BE(20) >= (cover ? 500 : 800))
-          assert.ok(bytes.length <= (cover ? 1024 : 1536) * 1024)
+          assert.ok(bytes.readUInt32BE(16) >= (icon ? 128 : cover ? 800 : 1280))
+          assert.ok(bytes.readUInt32BE(20) >= (icon ? 128 : cover ? 500 : 800))
+          assert.ok(bytes.length <= (icon ? 256 : cover ? 1024 : 1536) * 1024)
           total += bytes.length
           images.delete(key)
           continue
