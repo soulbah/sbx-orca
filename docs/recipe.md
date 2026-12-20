@@ -1,6 +1,6 @@
 # Workspace and Mission
 
-Both modes use the files saved in **Docker Sandboxes**. Each new instance needs its own plan review. Keep the panel open to see pending requests.
+Both modes use the files saved in **Sandbox Workspaces**. Each new instance needs its own plan review. Keep the panel open to see pending requests.
 
 ## Workspace from Git
 

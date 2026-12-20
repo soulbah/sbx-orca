@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, readdir, lstat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 const manifest = JSON.parse(await readFile('orca-plugin.json', 'utf8'))
 
@@ -32,6 +32,15 @@ test('release uses UTC calendar version with a real date and positive revision',
 })
 
 test('catalog source tree contains no symlinks, compiled code or archives', async () => {
+  const images = new Map(
+    [manifest.cover, ...manifest.screenshots].map(({ path, alt }, index) => {
+      assert.match(path, /^assets\/[a-z0-9-]+\.png$/)
+      assert.ok(alt.trim())
+      return [path, index]
+    })
+  )
+  assert.equal(images.size, 1 + manifest.screenshots.length)
+  let total = 0
   async function check(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (['.git', '.orca', 'node_modules', 'dist', '__pycache__', '.DS_Store'].includes(entry.name)) continue
@@ -41,10 +50,24 @@ test('catalog source tree contains no symlinks, compiled code or archives', asyn
       else {
         assert.ok(entry.isFile(), path)
         const bytes = await readFile(path)
+        const key = path.split(sep).join('/')
+        if (images.has(key)) {
+          const cover = images.get(key) === 0
+          assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+          assert.equal(bytes.toString('ascii', 12, 16), 'IHDR')
+          assert.ok(bytes.readUInt32BE(16) >= (cover ? 800 : 1280))
+          assert.ok(bytes.readUInt32BE(20) >= (cover ? 500 : 800))
+          assert.ok(bytes.length <= (cover ? 1024 : 1536) * 1024)
+          total += bytes.length
+          images.delete(key)
+          continue
+        }
         assert.ok(!bytes.includes(0), path)
         new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       }
     }
   }
   await check('.')
+  assert.equal(images.size, 0)
+  assert.ok(total <= 8 * 1024 * 1024)
 })

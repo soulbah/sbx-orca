@@ -1,6 +1,6 @@
 # Native SBX configuration
 
-The **Docker Sandboxes** panel accepts one absolute environment file path per line. SBX applies files in the order shown. Use **Save SBX file order** before starting a new instance.
+The **Sandbox Workspaces** panel accepts one absolute environment file path per line. SBX applies files in the order shown. Use **Save SBX file order** before starting a new instance.
 
 ## Use an existing workload
 

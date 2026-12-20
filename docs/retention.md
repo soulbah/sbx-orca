@@ -2,7 +2,7 @@
 
 ## Resume after an external stop
 
-Confirm the sandbox name and ID in SBX before recovery. In **Docker Sandboxes**, enter the Mission ID and choose **Resume**. For a Git workspace, use Orca’s Recipe resume action. A status check or ordinary reuse never restarts a stopped sandbox.
+Confirm the sandbox name and ID in SBX before recovery. In **Sandbox Workspaces**, enter the Mission ID and choose **Resume**. For a Git workspace, use Orca’s Recipe resume action. A status check or ordinary reuse never restarts a stopped sandbox.
 
 The worker checks the same sandbox, server installation and remote folder. A Mission also keeps its environment and workspace selector. If its previous loopback port is in use, identify the listener before retrying. Workspace checks the original commit again.
 

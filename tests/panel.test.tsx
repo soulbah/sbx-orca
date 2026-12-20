@@ -126,7 +126,7 @@ test('configures ordered files and exposes create, inspect, and resume actions',
   const view = await mount(panel, { host })
   await view.settled()
 
-  assert.ok(view.find({ text: /shell workload and appends the bundled Orca Server kit/ }))
+  assert.ok(view.find({ text: /shell with Orca Server and no host project mount/ }))
   await view.type(
     { label: 'Ordered SBX file paths' },
     '/tmp/synthetic-workload.yaml\n/tmp/synthetic-overlay.yaml',
