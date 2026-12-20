@@ -166,6 +166,76 @@ test('real Recipe shell uses private Unix socket, validates lifecycle and reject
   await invoke('resume', '{"instanceId":"a-b"}')
   for (const payload of ['{}', '{"instanceId":"c"}', '{"instanceId":"c","instanceId":"a-b"}'])
     await assert.rejects(invoke('resume', payload))
-  for (const action of ['destroy', 'suspend']) await assert.rejects(invoke(action, '{"instanceId":"a-b"}'))
-  assert.equal(calls.length, 2)
+  await assert.rejects(invoke('destroy', JSON.stringify({ instanceId: 'a-b' })))
+  await invoke('suspend', JSON.stringify({ instanceId: 'a-b' }))
+  assert.equal(calls[2].action, 'suspend')
+})
+
+test('independent configurations survive default changes and stopped data needs explicit validation', async (t) => {
+  const { engine, dir, state } = await setup(t)
+  const one = join(dir, 'one.yaml'),
+    two = join(dir, 'two.yaml')
+  await writeFile(one, 'agent: shell')
+  await writeFile(two, 'agent: shell\nenv:\n  LANG: C')
+  const native = new Map()
+  engine.sbx.inspect = async (_, name) => native.get(name) ?? null
+  engine.sbx.create = async (_, name, files, plan, created) => {
+    const id = 'id-' + name
+    native.set(name, { id, name, state: 'running', sessions: 0, detached: true, source: files[0] })
+    await created(id)
+    return id
+  }
+  engine.sbx.suspend = async (_, st) => {
+    native.get(st.sandboxName).state = 'stopped'
+  }
+  engine.sbx.restart = async (_, st, files) => {
+    const row = native.get(st.sandboxName)
+    assert.equal(files[0], row.source)
+    row.state = 'running'
+  }
+  engine.sbx.remove = async (_, st) => {
+    native.delete(st.sandboxName)
+  }
+  engine.transport.assertIdle = async () => {}
+  engine.transport.unlink = async () => {}
+  const request = (id, action, options = {}) =>
+    engine.execute({ instanceId: id, owner: 'mission', action, ...options }, [two])
+  const a = await request('first', 'ensure', { files: [one] })
+  const b = await request('second', 'ensure')
+  assert.deepEqual(a.files, [one])
+  assert.deepEqual(b.files, [two])
+  await assert.rejects(request('first', 'ensure', { files: [two] }), /identity_conflict/)
+  const confirmed = { workValidated: true, confirmSandboxId: a.sandboxId }
+  await assert.rejects(request('first', 'delete', confirmed), /retention_blocked/)
+  native.get(a.sandboxName).sessions = 1
+  await assert.rejects(request('first', 'suspend'), /active_sessions/)
+  native.get(a.sandboxName).sessions = 0
+  await request('first', 'suspend')
+  await request('first', 'resume')
+  await request('first', 'suspend')
+  await assert.rejects(request('first', 'delete', { confirmSandboxId: a.sandboxId }), /retention_blocked/)
+  await assert.rejects(
+    request('first', 'delete', { ...confirmed, confirmSandboxId: b.sandboxId }),
+    /retention_blocked/
+  )
+  assert.equal((await request('first', 'delete', confirmed)).phase, 'deleted')
+  assert.equal((await request('first', 'delete', confirmed)).phase, 'deleted')
+  assert.equal((await request('second', 'status')).phase, 'ready')
+  assert.equal(native.size, 1)
+  assert.equal(state.reviews, 2)
+})
+
+test('automatic creation needs an approved configuration and an exact plan', async (t) => {
+  const { engine, state } = await setup(t)
+  const request = { instanceId: 'test', owner: 'mission', bot: true, action: 'ensure' }
+  await assert.rejects(engine.execute(request, []), /approval_required/)
+  request.permitted = () => true
+  request.approve = () => undefined
+  await assert.rejects(engine.execute(request, []), /approval_required/)
+  assert.equal(state.creates, 0)
+  request.approve = () => 'a'.repeat(64)
+  assert.equal((await engine.execute(request, [])).phase, 'ready')
+  assert.equal(state.reviews, 0)
+  request.permitted = () => false
+  await assert.rejects(engine.execute(request, []), /approval_required/)
 })

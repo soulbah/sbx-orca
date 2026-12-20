@@ -18,7 +18,25 @@ const review = {
   ].join('\n')
 }
 
+const configFiles = ['/home/demo/sbx/workload.yaml']
+
 export default defineCheck({
-  mission: { requests: { snapshot: () => ({ files: [], jobs: [], instances: [] }) } },
-  review: { requests: { snapshot: () => ({ files: [], jobs: [review], instances: [] }) } }
+  mission: {
+    requests: { snapshot: () => ({ files: [], approvals: [], jobs: [], instances: [] }) }
+  },
+  review: {
+    requests: {
+      snapshot: () => ({
+        files: configFiles,
+        approvals: [{ files: configFiles, approvalHash: 'synthetic-config-approval' }],
+        preview: {
+          files: configFiles,
+          plan: review.plan,
+          token: 'synthetic-config-token'
+        },
+        jobs: [review],
+        instances: []
+      })
+    }
+  }
 })

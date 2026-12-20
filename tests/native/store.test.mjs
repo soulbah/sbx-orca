@@ -101,6 +101,8 @@ test('read, write, and list round-trip mission and recipe records under lock', a
     projectRoot: '/home/agent/.sbx-orca/orca-project',
     runtimeId: 'runtime-2',
     installationId: 'installation-2',
+    environmentId: 'environment-2',
+    workspaceSelector: 'id:123e4567-e89b-12d3-a456-426614174000::/home/agent/.sbx-orca/orca-project',
     git: { url: 'https://example.invalid/repo.git', commit: 'c'.repeat(40) }
   }
 
@@ -111,11 +113,53 @@ test('read, write, and list round-trip mission and recipe records under lock', a
     await store.write(recipe)
     assert.deepEqual(await store.read(recipe.instanceId), recipe)
     assert.deepEqual(await store.list(), [mission, recipe])
-    for (const phase of ['creating', 'connecting', 'restarting']) {
+    for (const phase of [
+      'creating',
+      'connecting',
+      'restarting',
+      'suspending',
+      'suspended',
+      'deleting',
+      'deleted',
+      'provisioning',
+      'ready',
+      'degraded'
+    ]) {
       const transitional = { ...mission, instanceId: `phase-${phase}`, phase }
       await store.write(transitional)
       assert.deepEqual(await store.read(transitional.instanceId), transitional)
     }
+  })
+})
+
+test('optional fields round-trip with bounds while omitted legacy fields stay absent', async (t) => {
+  const { store } = await fixture(t)
+  const legacy = {
+    instanceId: 'legacy-1',
+    owner: 'mission',
+    phase: 'ready',
+    profileHash: 'a'.repeat(64),
+    sandboxName: 'sbxo-legacy',
+    serverPort: 39817
+  }
+  const extended = {
+    ...record('extended-1'),
+    files: Array.from({ length: 31 }, (_, index) => `/${String(index).padStart(2, '0')}${'x'.repeat(4093)}`),
+    automated: false,
+    approvalHash: 'b'.repeat(64)
+  }
+  const emptyFiles = { ...record('empty-files'), files: [] }
+
+  await store.withLock(async () => {
+    assert.deepEqual(await store.write(legacy), legacy)
+    assert.deepEqual(await store.read(legacy.instanceId), legacy)
+    assert.deepEqual(await store.write(extended), extended)
+    assert.deepEqual(await store.read(extended.instanceId), extended)
+    const emptyBindings = { ...record('empty-bindings'), environmentId: '', workspaceSelector: '' }
+    assert.deepEqual(await store.write(emptyBindings), emptyBindings)
+    assert.deepEqual(await store.read(emptyBindings.instanceId), emptyBindings)
+    assert.deepEqual(await store.write(emptyFiles), emptyFiles)
+    assert.deepEqual(await store.read(emptyFiles.instanceId), emptyFiles)
   })
 })
 
@@ -132,6 +176,14 @@ test('store access requires lock and rejects invalid identities and records', as
       { ...record(), sandboxName: '../sandbox' },
       { ...record(), serverPort: 39817.5 },
       { ...record(), workspaceSelector: 'id:repo-1::/home/../escape' },
+      { ...record(), files: 'not-an-array' },
+      { ...record(), files: Array.from({ length: 32 }, (_, index) => `/tmp/file-${index}`) },
+      { ...record(), files: ['/tmp/duplicate', '/tmp/duplicate'] },
+      { ...record(), files: ['relative.yaml'] },
+      { ...record(), files: [''] },
+      { ...record(), files: [`/${'x'.repeat(4096)}`] },
+      { ...record(), automated: 'false' },
+      { ...record(), approvalHash: 'not-a-hash' },
       { ...record(), git: { url: 'https://user:password@example.invalid/repo.git', commit: 'd'.repeat(40) } },
       { ...record(), pairingCode: 'synthetic-secret' }
     ]

@@ -21,6 +21,15 @@ import {
 
 type Snapshot = {
   files: string[]
+  approvals: {
+    files: string[]
+    approvalHash: string
+  }[]
+  preview?: {
+    files: string[]
+    plan: string
+    token: string
+  }
   instances: {
     instanceId: string
     owner: string
@@ -30,6 +39,8 @@ type Snapshot = {
     environmentId?: string
     workspaceSelector?: string
     projectRoot?: string
+    files?: string[]
+    automated?: boolean
   }[]
   jobs: {
     instanceId: string
@@ -43,10 +54,15 @@ type Snapshot = {
 }
 type ActionRequest =
   | { action: 'configure'; files: string[] }
-  | { action: 'ensure' | 'resume' | 'status'; instanceId: string }
+  | { action: 'ensure' | 'resume' | 'status' | 'suspend'; instanceId: string }
+  | { action: 'delete'; instanceId: string; confirmSandboxId: string; workValidated: true }
   | { action: 'approve' | 'cancel'; instanceId: string; token: string }
+  | { action: 'preview' }
+  | { action: 'authorize'; token: string }
+  | { action: 'revoke'; approvalHash: string }
 type Instance = Snapshot['instances'][number]
 type Job = Snapshot['jobs'][number]
+type DeleteConfirmation = { sandboxId: string; workValidated: boolean }
 type WorkerBridge = {
   request(name: 'snapshot', input: Record<string, never>): Promise<Snapshot>
   request(name: 'action', input: ActionRequest): Promise<Snapshot>
@@ -60,6 +76,7 @@ const instanceIdAtom = atom('instance-id', '', { persist: 'plugin' })
 const filesDraftAtom = atom('')
 const busyAtom = atom<string | null>('loading')
 const requestErrorAtom = atom<string | null>(null)
+const deleteConfirmationsAtom = atom<Record<string, DeleteConfirmation>>({})
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -69,25 +86,69 @@ function hasOptionalString(value: Record<string, unknown>, key: string, maxLengt
   return !(key in value) || (typeof value[key] === 'string' && value[key].length <= maxLength)
 }
 
+function isFileList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 31 &&
+    value.every(
+      (path) =>
+        typeof path === 'string' &&
+        path.length > 0 &&
+        path.length <= 4096 &&
+        path.startsWith('/')
+    ) &&
+    new Set(value).size === value.length &&
+    value.reduce((size, path) => size + path.length, 0) <= 32768
+  )
+}
+
 function isInstance(value: unknown): value is Instance {
   if (!isRecord(value)) return false
   return (
     typeof value.instanceId === 'string' &&
     value.instanceId.length > 0 &&
     value.instanceId.length <= 256 &&
-    typeof value.owner === 'string' &&
-    value.owner.length > 0 &&
-    value.owner.length <= 64 &&
+    (value.owner === 'mission' || value.owner === 'recipe') &&
     typeof value.phase === 'string' &&
     value.phase.length > 0 &&
     value.phase.length <= 64 &&
     typeof value.sandboxName === 'string' &&
     value.sandboxName.length > 0 &&
     value.sandboxName.length <= 256 &&
+    hasOptionalString(value, 'sandboxId', 1024) &&
     hasOptionalString(value, 'environmentId', 1024) &&
     hasOptionalString(value, 'workspaceSelector', 1024) &&
-    hasOptionalString(value, 'projectRoot', 4096)
+    hasOptionalString(value, 'projectRoot', 4096) &&
+    (!('files' in value) || isFileList(value.files)) &&
+    (!('automated' in value) || typeof value.automated === 'boolean')
   )
+}
+
+function isInstanceList(value: unknown): value is Instance[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 256 &&
+    value.every(isInstance) &&
+    new Set(value.map((instance) => instance.instanceId)).size === value.length
+  )
+}
+
+function isApprovalList(value: unknown): value is Snapshot['approvals'] {
+  if (!Array.isArray(value) || value.length > 256) return false
+  const hashes: string[] = []
+  for (const approval of value) {
+    if (
+      !isRecord(approval) ||
+      !isFileList(approval.files) ||
+      typeof approval.approvalHash !== 'string' ||
+      approval.approvalHash.length === 0 ||
+      approval.approvalHash.length > 256
+    ) {
+      return false
+    }
+    hashes.push(approval.approvalHash)
+  }
+  return new Set(hashes).size === hashes.length
 }
 
 function isJob(value: unknown): value is Job {
@@ -111,12 +172,18 @@ function isJob(value: unknown): value is Job {
 function isSnapshot(value: unknown): value is Snapshot {
   if (!isRecord(value)) return false
   return (
-    Array.isArray(value.files) &&
-    value.files.length <= 31 &&
-    value.files.every((path) => typeof path === 'string' && path.length > 0 && path.length <= 4096) &&
-    Array.isArray(value.instances) &&
-    value.instances.length <= 256 &&
-    value.instances.every(isInstance) &&
+    isFileList(value.files) &&
+    isApprovalList(value.approvals) &&
+    (value.preview === undefined ||
+      (isRecord(value.preview) &&
+        isFileList(value.preview.files) &&
+        typeof value.preview.plan === 'string' &&
+        value.preview.plan.length > 0 &&
+        value.preview.plan.length <= 1_000_000 &&
+        typeof value.preview.token === 'string' &&
+        value.preview.token.length > 0 &&
+        value.preview.token.length <= 4096)) &&
+    isInstanceList(value.instances) &&
     Array.isArray(value.jobs) &&
     value.jobs.length <= 256 &&
     value.jobs.every(isJob) &&
@@ -177,7 +244,17 @@ async function runAction(action: ActionRequest): Promise<void> {
   set(busyAtom, action.action)
   set(requestErrorAtom, null)
   try {
-    receiveSnapshot(await worker.request('action', action), action.action === 'configure')
+    const next = await worker.request('action', action)
+    const received = receiveSnapshot(next, action.action === 'configure')
+    if (
+      received &&
+      action.action === 'delete' &&
+      !next.instances.some((instance) => instance.instanceId === action.instanceId)
+    ) {
+      const confirmations = { ...read(deleteConfirmationsAtom) }
+      delete confirmations[action.instanceId]
+      set(deleteConfirmationsAtom, confirmations)
+    }
   } catch {
     set(requestErrorAtom, requestFailure())
   } finally {
@@ -194,7 +271,7 @@ function ownerLabel(owner: string): string {
 function phaseTone(phase: string): 'neutral' | 'accent' | 'success' | 'warning' | 'danger' {
   if (phase === 'ready') return 'success'
   if (phase === 'failed') return 'danger'
-  if (phase === 'approval') return 'warning'
+  if (phase === 'approval' || phase === 'suspended') return 'warning'
   if (phase === 'planning' || phase === 'running') return 'accent'
   return 'neutral'
 }
@@ -224,6 +301,16 @@ function parseFiles(value: string): { files: string[]; error: string | null } {
   return { files, error: null }
 }
 
+function sameFiles(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((path, index) => path === right[index])
+}
+
+function updateDeleteConfirmation(instanceId: string, update: Partial<DeleteConfirmation>): void {
+  const confirmations = read(deleteConfirmationsAtom)
+  const current = confirmations[instanceId] ?? { sandboxId: '', workValidated: false }
+  set(deleteConfirmationsAtom, { ...confirmations, [instanceId]: { ...current, ...update } })
+}
+
 function showBusyLabel(busy: string): string {
   if (busy === 'loading' || busy === 'refresh') return 'Refreshing sandbox state'
   if (busy === 'configure') return 'Saving SBX file order'
@@ -232,10 +319,27 @@ function showBusyLabel(busy: string): string {
   if (busy === 'status') return 'Inspecting sandbox'
   if (busy === 'approve') return 'Approving plan'
   if (busy === 'cancel') return 'Cancelling request'
+  if (busy === 'preview') return 'Previewing saved configuration'
+  if (busy === 'authorize') return 'Authorizing saved configuration'
+  if (busy === 'revoke') return 'Revoking configuration approval'
+  if (busy === 'suspend') return 'Suspending sandbox'
+  if (busy === 'delete') return 'Deleting suspended sandbox'
   return 'Working'
 }
 
-function renderInstance(instance: Instance, index: number) {
+function renderInstance(instance: Instance, index: number, actionsDisabled: boolean) {
+  const confirmation = read(deleteConfirmationsAtom)[instance.instanceId] ?? {
+    sandboxId: '',
+    workValidated: false
+  }
+  const suspended = instance.phase === 'suspended'
+  const canDelete =
+    suspended &&
+    typeof instance.sandboxId === 'string' &&
+    instance.sandboxId.length > 0 &&
+    confirmation.sandboxId === instance.sandboxId &&
+    confirmation.workValidated
+
   return (
     <Card key={`${instance.owner}:${instance.instanceId}:${index}`} title={instance.sandboxName}>
       <Stack gap="xs">
@@ -248,6 +352,94 @@ function renderInstance(instance: Instance, index: number) {
         {instance.environmentId ? <Text size="xs">Environment: {instance.environmentId}</Text> : null}
         {instance.workspaceSelector ? <Text size="xs">Workspace: {instance.workspaceSelector}</Text> : null}
         {instance.projectRoot ? <Text size="xs">Project root: {instance.projectRoot}</Text> : null}
+        {typeof instance.automated === 'boolean' ? (
+          <Text size="xs">Automated: {instance.automated ? 'Yes' : 'No'}</Text>
+        ) : (
+          <Text muted size="xs">Automation status unavailable.</Text>
+        )}
+        {instance.files === undefined ? (
+          <Text muted size="xs">SBX file list unavailable.</Text>
+        ) : instance.files.length > 0 ? (
+          <Code block>{instance.files.join('\n')}</Code>
+        ) : (
+          <Text muted size="xs">No host SBX files.</Text>
+        )}
+        {instance.phase === 'ready' ? (
+          <Button
+            variant="outline"
+            disabled={actionsDisabled}
+            onPress={() => void runAction({ action: 'suspend', instanceId: instance.instanceId })}
+          >
+            Suspend instance {instance.instanceId}
+          </Button>
+        ) : null}
+        {suspended && (instance.owner === 'mission' || instance.automated) ? (
+          <Button
+            variant="outline"
+            disabled={actionsDisabled}
+            onPress={() => void runAction({ action: 'resume', instanceId: instance.instanceId })}
+          >
+            Resume {instance.owner === 'mission' ? 'mission' : 'workspace'} {instance.instanceId}
+          </Button>
+        ) : null}
+        {suspended && instance.owner === 'recipe' && !instance.automated ? (
+          <Text muted size="xs">Resume this workspace in Orca Recipe controls.</Text>
+        ) : null}
+        {suspended ? (
+          <Stack gap="xs">
+            <Callout tone="danger" title="Confirm deletion">
+              Deleting this suspended sandbox can permanently erase files and scoped secrets. Save and validate work first.
+            </Callout>
+            {instance.sandboxId ? (
+              <>
+                <Input
+                  label="Type exact sandbox ID"
+                  value={confirmation.sandboxId}
+                  placeholder={instance.sandboxId}
+                  maxLength={1024}
+                  disabled={actionsDisabled}
+                  onChange={(value) =>
+                    updateDeleteConfirmation(instance.instanceId, {
+                      sandboxId: value,
+                      workValidated: false
+                    })
+                  }
+                />
+                <Button
+                  variant="ghost"
+                  disabled={actionsDisabled}
+                  onPress={() =>
+                    updateDeleteConfirmation(instance.instanceId, {
+                      workValidated: !confirmation.workValidated
+                    })
+                  }
+                >
+                  {confirmation.workValidated
+                    ? 'Work saved and validated'
+                    : 'Confirm saved and validated work'}
+                </Button>
+                <Button
+                  tone="danger"
+                  disabled={actionsDisabled || !canDelete}
+                  onPress={() =>
+                    void runAction({
+                      action: 'delete',
+                      instanceId: instance.instanceId,
+                      confirmSandboxId: confirmation.sandboxId,
+                      workValidated: true
+                    })
+                  }
+                >
+                  Delete suspended instance
+                </Button>
+              </>
+            ) : (
+              <Callout tone="warning" title="Deletion locked">
+                Sandbox ID unavailable. Refresh before deleting this instance.
+              </Callout>
+            )}
+          </Stack>
+        ) : null}
       </Stack>
     </Card>
   )
@@ -357,12 +549,23 @@ export default function Panel() {
   const requestError = read(requestErrorAtom)
   const filesResult = parseFiles(filesDraft)
   const selectedId = instanceId.trim()
+  const selectedInstances =
+    snapshot?.instances.filter((instance) => instance.instanceId === selectedId) ?? []
+  const selectedIsRecipe = selectedInstances.some((instance) => instance.owner === 'recipe')
+  const selectedIdAmbiguous = selectedInstances.length > 1
   const hasApprovalForSelected =
     selectedId.length > 0 &&
     (snapshot?.jobs.some((job) => job.instanceId === selectedId && job.phase === 'approval') ?? false)
   const controlsDisabled = busy !== null
   const stateActionsDisabled =
     controlsDisabled || snapshot === null || Boolean(snapshot?.error) || requestError !== null
+  const missionActionsDisabled = stateActionsDisabled || selectedIsRecipe || selectedIdAmbiguous
+  const missionInspectDisabled =
+    controlsDisabled ||
+    snapshot === null ||
+    Boolean(snapshot?.error) ||
+    selectedIsRecipe ||
+    selectedIdAmbiguous
 
   return (
     <Stack gap="md">
@@ -401,7 +604,7 @@ export default function Panel() {
       <Card title="Mission" description="Start with an empty folder. No Git repository required.">
         <Stack gap="sm">
           <Input
-            label="Instance ID"
+            label="Mission ID"
             value={instanceId}
             placeholder="e.g. review-task-01"
             maxLength={128}
@@ -416,23 +619,33 @@ export default function Panel() {
               Review the matching plan above before taking another action for this ID.
             </Callout>
           ) : null}
+          {selectedIsRecipe ? (
+            <Callout tone="warning" title="Workspace Recipe controlled by Orca">
+              Resume this Workspace Recipe from its Orca Recipe controls.
+            </Callout>
+          ) : null}
+          {selectedIdAmbiguous ? (
+            <Callout tone="warning" title="Mission actions locked">
+              Multiple instances match this ID. Refresh and use the exact Mission ID before acting.
+            </Callout>
+          ) : null}
           <Row gap="xs" wrap>
             <Button
-              disabled={stateActionsDisabled || selectedId.length === 0 || hasApprovalForSelected}
+              disabled={missionActionsDisabled || selectedId.length === 0 || hasApprovalForSelected}
               onPress={() => void runAction({ action: 'ensure', instanceId: selectedId })}
             >
               Create / reuse
             </Button>
             <Button
               variant="outline"
-              disabled={controlsDisabled || selectedId.length === 0}
+              disabled={missionInspectDisabled || selectedId.length === 0}
               onPress={() => void runAction({ action: 'status', instanceId: selectedId })}
             >
               Inspect
             </Button>
             <Button
               variant="ghost"
-              disabled={stateActionsDisabled || selectedId.length === 0}
+              disabled={missionActionsDisabled || selectedId.length === 0}
               onPress={() => void runAction({ action: 'resume', instanceId: selectedId })}
             >
               Resume
@@ -485,6 +698,72 @@ export default function Panel() {
         </Stack>
       </Card>
 
+      <Card title="Saved configuration approval" description="Preview and authorize the current saved SBX file order.">
+        <Stack gap="sm">
+          {snapshot === null ? (
+            <Callout tone="warning" title="Configuration unavailable">
+              Load sandbox state before previewing saved SBX paths.
+            </Callout>
+          ) : snapshot.files.length > 0 ? (
+            <Code block>{snapshot.files.join('\n')}</Code>
+          ) : (
+            <Text muted size="sm">Current saved configuration uses the shell default with no host files.</Text>
+          )}
+          <Button
+            variant="outline"
+            disabled={stateActionsDisabled}
+            onPress={() => void runAction({ action: 'preview' })}
+          >
+            Preview saved configuration
+          </Button>
+          {snapshot?.preview ? (
+            <Stack gap="sm">
+              {!sameFiles(snapshot.preview.files, snapshot.files) ? (
+                <Callout tone="warning" title="Preview is out of date">
+                  Saved file order changed. Preview the current configuration again before authorizing.
+                </Callout>
+              ) : (
+                <>
+                  <Text muted size="xs">Allow local processes running as your account to create both modes with this configuration until revoked. Review mounts and access before authorizing.</Text>
+                  <Code block>{snapshot.preview.plan}</Code>
+                  <Button
+                    disabled={stateActionsDisabled}
+                    onPress={() =>
+                      void runAction({ action: 'authorize', token: snapshot.preview?.token ?? '' })
+                    }
+                  >
+                    Authorize saved configuration
+                  </Button>
+                </>
+              )}
+            </Stack>
+          ) : null}
+          {snapshot && snapshot.approvals.length > 0 ? (
+            <Stack gap="xs">
+              <Text>Active approvals</Text>
+              {snapshot.approvals.map((approval) => (
+                <Stack key={approval.approvalHash} gap="xs">
+                  <Text size="xs">Approval hash: {approval.approvalHash}</Text>
+                  <Text size="xs">
+                    Files: {approval.files.length > 0 ? approval.files.join(', ') : 'Shell default'}
+                  </Text>
+                  <Button
+                    variant="ghost"
+                    tone="danger"
+                    disabled={stateActionsDisabled}
+                    onPress={() => void runAction({ action: 'revoke', approvalHash: approval.approvalHash })}
+                  >
+                    Revoke approval
+                  </Button>
+                </Stack>
+              ))}
+            </Stack>
+          ) : snapshot ? (
+            <Text muted size="xs">No active configuration approvals.</Text>
+          ) : null}
+        </Stack>
+      </Card>
+
       <Stack gap="sm">
         <Heading level={2}>Instances</Heading>
         {snapshot === null || snapshot.instances.length === 0 ? (
@@ -493,7 +772,9 @@ export default function Panel() {
           </Text>
         ) : (
           <Stack gap="sm">
-            {snapshot.instances.map((instance, index) => renderInstance(instance, index))}
+            {snapshot.instances.map((instance, index) =>
+              renderInstance(instance, index, stateActionsDisabled)
+            )}
           </Stack>
         )}
       </Stack>

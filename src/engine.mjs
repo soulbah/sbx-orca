@@ -9,27 +9,64 @@ export class Engine {
     Object.assign(this, { store, run, dir, sbx, workspace, transport, review })
   }
 
-  async execute({ instanceId, owner, action, hints }, paths, signal) {
+  async execute(request, defaults, signal) {
+    const { instanceId, owner, action, hints, bot = false, approve } = request
     if (
       !validId(instanceId) ||
       !['mission', 'recipe'].includes(owner) ||
-      !(owner === 'mission' ? ['ensure', 'status', 'resume'] : ['create', 'resume']).includes(action)
+      !['ensure', 'status', 'create', 'resume', 'suspend', 'delete'].includes(action)
     )
       throw Error('invalid_request')
     const { store, run, dir, sbx, workspace, transport } = this
     const sandboxName = 'sbxo-' + hash(instanceId).slice(0, 32)
-    const git = owner === 'recipe' ? await workspace.gitContext(run, hints) : undefined
     const previous = await store.withLock(() => store.read(instanceId))
-    if (previous) requireMatch(previous.owner === owner && previous.sandboxName === sandboxName)
-    if (!previous && ['resume', 'status'].includes(action)) throw Error('unknown_instance')
+    if (previous) {
+      requireMatch(previous.owner === owner && previous.sandboxName === sandboxName)
+      if (request.expectedSandboxId) requireMatch(request.expectedSandboxId === previous.sandboxId)
+      if (request.files && previous.files)
+        requireMatch(JSON.stringify(request.files) === JSON.stringify(previous.files))
+      if (!request.panel && (bot || owner === 'recipe')) requireMatch(Boolean(previous.automated) === bot)
+    } else if (!['ensure', 'create'].includes(action)) throw Error('unknown_instance')
+    const automated = previous?.automated ?? bot
+    const paired = owner === 'mission' || automated
+    const paths = previous?.files ?? request.files ?? defaults
+    const hasHints = hints && (hints.url || hints.path || hints.commit)
+    const git =
+      owner === 'recipe'
+        ? previous && !hasHints && action !== 'create'
+          ? previous.git
+          : await workspace.gitContext(run, hints)
+        : undefined
+    if (previous?.phase === 'deleted') {
+      if (
+        action === 'status' ||
+        (action === 'delete' &&
+          request.workValidated === true &&
+          request.confirmSandboxId === previous.sandboxId)
+      )
+        return previous
+      throw Error('retired_instance')
+    }
+    if (bot && !previous && !request.permitted?.(paths)) throw Error('approval_required')
     const { files, profileHash } = await profile(dir, paths)
+    if (
+      bot &&
+      ['ensure', 'resume'].includes(action) &&
+      (!request.permitted?.(paths, profileHash, previous?.approvalHash) ||
+        (previous && !previous.approvalHash))
+    )
+      throw Error('approval_required')
+    let approvalHash
     let approved
     if (!previous) {
       if (await sbx.inspect(run, sandboxName)) throw Error('name_occupied')
       const plan = await sbx.plan(run, sandboxName, files)
       if (!plan || plan.length > 48000) throw Error('plan_unavailable')
       const preview = git ? `Workspace: ${git.url}\nCommit: ${git.commit}\n\n${plan}` : plan
-      await this.review(instanceId, preview, signal)
+      if (bot) {
+        approvalHash = approve?.(plan, sandboxName, profileHash)
+        if (!approvalHash) throw Error('approval_required')
+      } else await this.review(instanceId, preview, signal)
       approved = plan
     }
 
@@ -43,6 +80,8 @@ export class Engine {
       }
       await checkProfile()
       if (fresh) {
+        if (bot && (!approvalHash || approve(approved, sandboxName, profileHash) !== approvalHash))
+          throw Error('approval_required')
         if (!approved || (await sbx.inspect(run, sandboxName))) throw Error('name_occupied')
         st = {
           instanceId,
@@ -51,6 +90,9 @@ export class Engine {
           sandboxName,
           serverPort: 39817,
           profileHash,
+          files: paths,
+          automated,
+          ...(approvalHash ? { approvalHash } : {}),
           ...(git ? { git } : {})
         }
         await store.write(st)
@@ -62,9 +104,15 @@ export class Engine {
             st.git?.url === git?.url &&
             st.git?.commit === git?.commit
         )
-        if (st.phase !== 'ready' || !st.sandboxId || !st.installationId || !st.runtimeId || !st.projectRoot)
+        if (
+          !['ready', 'suspended', 'deleting'].includes(st.phase) ||
+          !st.sandboxId ||
+          !st.installationId ||
+          !st.runtimeId ||
+          !st.projectRoot
+        )
           throw Error('recovery_required')
-        if (owner === 'mission') requireMatch(st.environmentId && st.workspaceSelector)
+        if (paired) requireMatch(st.environmentId && st.workspaceSelector)
       }
       const inspect = async () => {
         const info = await sbx.inspect(run, sandboxName)
@@ -74,6 +122,49 @@ export class Engine {
       const running = async () => {
         const info = await inspect()
         requireMatch(info.state === 'running' && info.detached)
+      }
+      if (action === 'delete') {
+        if (
+          request.workValidated !== true ||
+          request.confirmSandboxId !== st.sandboxId ||
+          !['suspended', 'deleting'].includes(st.phase)
+        )
+          throw Error('retention_blocked')
+        const observed = await sbx.inspect(run, sandboxName)
+        if (observed) {
+          requireMatch(
+            observed.id === st.sandboxId && observed.state === 'stopped' && observed.sessions === 0
+          )
+          if (st.phase === 'deleting') throw Error('recovery_required')
+          st.phase = 'deleting'
+          await store.write(st)
+          await sbx.remove(run, st, files)
+        } else if (st.phase !== 'deleting') throw Error('identity_conflict')
+        if (await sbx.inspect(run, sandboxName)) throw Error('removal_uncertain')
+        if (paired) await transport.unlink(run, st)
+        st.phase = 'deleted'
+        await store.write(st)
+        return st
+      }
+      if (st?.phase === 'deleting') throw Error('recovery_required')
+      if (action === 'suspend') {
+        const info = await inspect()
+        if (info.sessions !== 0) throw Error('active_sessions')
+        if (info.state === 'running') {
+          requireMatch(st.phase === 'ready' && info.detached)
+          await transport.assertIdle(run, st)
+          await sbx.suspend(run, st)
+        }
+        const stopped = await inspect()
+        requireMatch(stopped.state === 'stopped' && stopped.sessions === 0)
+        st.phase = 'suspended'
+        await store.write(st)
+        return st
+      }
+      if (st?.phase === 'suspended' && action !== 'resume') {
+        if (action !== 'status') throw Error('stopped')
+        requireMatch((await inspect()).state === 'stopped')
+        return st
       }
       let restarted = false
       let journal = fresh
@@ -92,6 +183,7 @@ export class Engine {
           await store.write(st)
         } else {
           const info = await inspect()
+          if (st.phase === 'suspended' && info.state !== 'stopped') throw Error('identity_conflict')
           if (info.state === 'stopped') {
             if (action !== 'resume') throw Error('stopped')
             if (info.sessions !== 0) throw Error('active_sessions')
@@ -104,7 +196,7 @@ export class Engine {
         }
         await running()
         if (action === 'status') {
-          await transport.verifyMission(run, st)
+          if (paired) await transport.verifyMission(run, st)
           return st
         }
         const root = await workspace.prepareRoot(run, st, fresh)
@@ -118,7 +210,7 @@ export class Engine {
             (fresh ||
               (link.installationId === st.installationId && (restarted || link.runtimeId === st.runtimeId)))
         )
-        if (owner === 'mission') {
+        if (paired) {
           requireMatch(
             link.environmentId &&
               link.workspaceSelector &&
@@ -135,7 +227,7 @@ export class Engine {
         st.installationId = link.installationId
         st.phase = 'ready'
         await store.write(st)
-        return owner === 'recipe' ? { ...st, pairingCode: link.pairingCode } : st
+        return paired ? st : { ...st, pairingCode: link.pairingCode }
       } catch (error) {
         if (journal) await store.write({ ...st, phase: 'degraded' })
         throw error
