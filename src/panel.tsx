@@ -571,7 +571,7 @@ export default function Panel() {
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
         <Stack gap="xs">
-          <Heading>Sandbox Workspaces</Heading>
+          <Heading>Docker Sandbox Workspaces</Heading>
           <Text muted size="sm">
             Review each Docker Sandboxes plan before creation.
           </Text>

@@ -1,8 +1,8 @@
-# Sandbox Workspaces
+# Docker Sandbox Workspaces
 
-![Sandbox Workspaces for Docker Sandboxes](assets/cover.png)
+![Docker Sandbox Workspaces](assets/cover.png)
 
-Open a Git checkout or an independent folder in Docker Sandboxes. Orca connects to the remote workspace automatically. Review each creation in the sidebar or [authorize specific configurations for bots](docs/automation.md).
+Run agents in Docker Sandboxes. Start from a Git commit or an empty folder. Orca connects to the remote workspace automatically. Review each creation in the sidebar or [authorize specific configurations for bots](docs/automation.md).
 
 | Choose | When you want |
 | --- | --- |
@@ -11,7 +11,7 @@ Open a Git checkout or an independent folder in Docker Sandboxes. Orca connects 
 
 ## Install
 
-On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Find [Sandbox Workspaces by soulbah](https://orca.dev/plugins/soulbah/sbx-orca) in the community catalog, review the permissions and install it.
+On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Find [Docker Sandbox Workspaces by soulbah](https://orca.dev/plugins/soulbah/sbx-orca) in the community catalog, review the permissions and install it.
 
 ## Why Orca shows “Full access”
 
@@ -26,7 +26,7 @@ The trusted worker runs on your Mac with your account's permissions and invokes 
 
 ## First connection
 
-1. Open **Sandbox Workspaces** in the sidebar and save an ordered list of absolute SBX file paths, or leave it empty for the shell default.
+1. Open **Docker Sandbox Workspaces** in the sidebar and save an ordered list of absolute SBX file paths, or leave it empty for the shell default.
 2. For a Mission, enter a stable ID and choose **Create / reuse**. Review and approve the displayed plan.
 3. For a Git Workspace, choose **Docker Sandbox** from the project's VM Recipe menu, then review and approve its plan in the sidebar.
 4. Open the instance when it reaches `ready`. Inspect and resume stopped instances with the explicit controls described in [recovery and cleanup](docs/retention.md).

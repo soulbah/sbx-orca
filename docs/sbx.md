@@ -1,6 +1,6 @@
 # Native SBX configuration
 
-In **Sandbox Workspaces**, enter one absolute environment file path per line and save the order before creating an instance. SBX applies files in that order. The worker appends the bundled Orca Server kit as the final input.
+In **Docker Sandbox Workspaces**, enter one absolute environment file path per line and save the order before creating an instance. SBX applies files in that order. The worker appends the bundled Orca Server kit as the final input.
 
 ## Use an existing workload
 

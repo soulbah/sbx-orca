@@ -6,7 +6,7 @@ const requireMatch = (ok) => {
 }
 // Names are labels only. Ownership still requires the recorded native IDs.
 export function sandboxLabel(instanceId, git) {
-  const mode = git ? 'workspace' : 'mission'
+  const mode = git ? 'git' : 'mission'
   const source = git
     ? (new URL(git.url).pathname
         .split('/')
@@ -20,7 +20,7 @@ export function sandboxLabel(instanceId, git) {
     .replace(/^-+/, '')
   if (label.startsWith(mode + '-')) label = label.slice(mode.length + 1)
   const suffix = hash(instanceId).slice(0, 8)
-  label = label.slice(0, 63 - mode.length - suffix.length - 2).replace(/-+$/, '')
+  label = label.slice(0, 32 - mode.length - suffix.length - 2).replace(/-+$/, '')
   return [mode, label === mode ? '' : label, suffix].filter(Boolean).join('-')
 }
 
