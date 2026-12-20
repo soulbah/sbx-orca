@@ -7,10 +7,10 @@ const review = {
   token: 'example',
   plan: [
     'ENVIRONMENT',
-    '  Name:  sbxo-0a53cfe0d58269f52d9064beabb45818',
+    '  Name:  mission-review-42-25122607',
     '',
     'SANDBOX',
-    '  + sbxo-0a53cfe0d58269f52d9064beabb45818',
+    '  + mission-review-42-25122607',
     '      agent: shell',
     '',
     'KITS',
@@ -23,6 +23,27 @@ const configFiles = ['/home/demo/sbx/workload.yaml']
 export default defineCheck({
   mission: {
     requests: { snapshot: () => ({ files: [], approvals: [], jobs: [], instances: [] }) }
+  },
+  resume: {
+    requests: {
+      snapshot: () => ({
+        files: [],
+        approvals: [],
+        jobs: [],
+        instances: [{
+          instanceId: 'review-42',
+          owner: 'mission',
+          phase: 'suspended',
+          sandboxName: 'mission-review-42-25122607',
+          sandboxId: '11111111-2222-4333-8444-555555555555',
+          environmentId: '22222222-3333-4444-8555-666666666666',
+          workspaceSelector: 'id:33333333-4444-4555-8666-777777777777::/home/agent/.sbx-orca/mission',
+          projectRoot: '/home/agent/.sbx-orca/mission',
+          files: [],
+          automated: false
+        }]
+      })
+    }
   },
   review: {
     requests: {

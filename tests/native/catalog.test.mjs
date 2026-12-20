@@ -39,6 +39,7 @@ test('catalog source tree contains no symlinks, compiled code or archives', asyn
       return [path, index]
     })
   )
+  assert.equal(manifest.screenshots.length, 3)
   assert.equal(images.size, 1 + manifest.screenshots.length)
   let total = 0
   async function check(dir) {
