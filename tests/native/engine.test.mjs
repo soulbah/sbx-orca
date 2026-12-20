@@ -4,9 +4,9 @@ import { mkdtemp, rm, writeFile, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
-import { Engine } from '../../src/engine.mjs'
+import { Engine, sandboxLabel } from '../../src/engine.mjs'
 import { listen } from '../../src/bridge.mjs'
-import { profile, privateDir } from '../../src/host.mjs'
+import { hash, profile, privateDir } from '../../src/host.mjs'
 
 const git = { url: 'https://example.org/a.git', commit: 'a'.repeat(40) }
 async function setup(t, owner = 'mission') {
@@ -238,4 +238,25 @@ test('automatic creation needs an approved configuration and an exact plan', asy
   assert.equal(state.reviews, 0)
   request.permitted = () => false
   await assert.rejects(engine.execute(request, []), /approval_required/)
+})
+
+test('names identify the mode and project without leaking the origin or colliding after normalization', () => {
+  const origin = { url: 'https://example.org/team/Hello-World.git/' }
+  assert.match(sandboxLabel('opaque-id', origin), /^workspace-hello-world-[a-f0-9]{8}$/)
+  assert.match(sandboxLabel('Mission_Audit_17'), /^mission-audit-17-[a-f0-9]{8}$/)
+  assert.notEqual(sandboxLabel('A_B'), sandboxLabel('a-b'))
+  assert.notEqual(sandboxLabel('one', origin), sandboxLabel('two', origin))
+  assert.match(sandboxLabel('x', { url: 'https://example.org/---.git' }), /^workspace-[a-f0-9]{8}$/)
+  assert.equal(sandboxLabel('x'.repeat(128)).length, 63)
+})
+
+test('reuse verifies existing names without renaming or adopting a different resource', async (t) => {
+  const { execute, state } = await setup(t)
+  await execute()
+  const record = state.records.get('example')
+  const old = 'sbxo-' + hash('example').slice(0, 32)
+  record.sandboxName = state.native.name = old
+  assert.equal((await execute()).sandboxName, old)
+  state.records.get('example').sandboxName = state.native.name = 'mission-different-01234567'
+  await assert.rejects(execute(), /identity_conflict/)
 })
