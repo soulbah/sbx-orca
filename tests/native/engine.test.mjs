@@ -242,12 +242,12 @@ test('automatic creation needs an approved configuration and an exact plan', asy
 
 test('names identify the mode and project without leaking the origin or colliding after normalization', () => {
   const origin = { url: 'https://example.org/team/Hello-World.git/' }
-  assert.match(sandboxLabel('opaque-id', origin), /^workspace-hello-world-[a-f0-9]{8}$/)
+  assert.match(sandboxLabel('opaque-id', origin), /^git-hello-world-[a-f0-9]{8}$/)
   assert.match(sandboxLabel('Mission_Audit_17'), /^mission-audit-17-[a-f0-9]{8}$/)
   assert.notEqual(sandboxLabel('A_B'), sandboxLabel('a-b'))
   assert.notEqual(sandboxLabel('one', origin), sandboxLabel('two', origin))
-  assert.match(sandboxLabel('x', { url: 'https://example.org/---.git' }), /^workspace-[a-f0-9]{8}$/)
-  assert.equal(sandboxLabel('x'.repeat(128)).length, 63)
+  assert.match(sandboxLabel('x', { url: 'https://example.org/---.git' }), /^git-[a-f0-9]{8}$/)
+  assert.equal(sandboxLabel('x'.repeat(128)).length, 32)
 })
 
 test('reuse verifies existing names without renaming or adopting a different resource', async (t) => {

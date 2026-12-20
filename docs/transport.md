@@ -1,6 +1,6 @@
 # Connection diagnostics
 
-Open **Sandbox Workspaces** and find the instance under **Instances**. Use its saved sandbox name when checking SBX. These commands are read-only and require `jq`.
+Open **Docker Sandbox Workspaces** and find the instance under **Instances**. Use its saved sandbox name when checking SBX. These commands are read-only and require `jq`.
 
 ```sh
 printf 'Sandbox name: '

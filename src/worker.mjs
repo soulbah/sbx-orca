@@ -85,7 +85,7 @@ export async function startWorker(orca, root, runner) {
         id: 'sandboxes',
         text: count ? 'SBX · Review ' + count : 'SBX',
         tone: count ? 'warning' : 'neutral',
-        tooltip: count ? 'Open Sandbox Workspaces to review the plan' : 'Sandbox Workspaces'
+        tooltip: count ? 'Open Docker Sandbox Workspaces to review the plan' : 'Docker Sandbox Workspaces'
       })
     } catch {
       /* The panel also reads a snapshot on open. */

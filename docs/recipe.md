@@ -1,6 +1,6 @@
 # Workspace and Mission
 
-Both modes use the ordered SBX files saved in **Sandbox Workspaces**. New instances require manual plan review by default. Persistent automation is opt-in through an authorized saved configuration. See [automation](automation.md).
+Both modes use the ordered SBX files saved in **Docker Sandbox Workspaces**. New instances require manual plan review by default. Persistent automation is opt-in through an authorized saved configuration. See [automation](automation.md).
 
 ## Workspace from Git
 
@@ -20,4 +20,4 @@ The worker keeps local instance records under `~/.sbx-orca`. Workspace Recipe re
 
 ## Find a sandbox
 
-Look for `workspace-<repository>-<suffix>` or `mission-<instance>-<suffix>` in Docker Sandboxes and paired Orca environments. Names use lowercase letters, digits and hyphens. The eight-character suffix distinguishes instances even when their labels match. Existing instances keep their original names. Use the full sandbox ID for deletion.
+Look for `git-<repository>-<suffix>` or `mission-<instance>-<suffix>` in Docker Sandboxes and paired Orca environments. Names use lowercase letters, digits and hyphens. The eight-character suffix distinguishes instances even when their labels match. Existing instances keep their original names. Use the full sandbox ID for deletion.

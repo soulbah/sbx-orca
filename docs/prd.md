@@ -1,4 +1,4 @@
-# Contrat produit de Sandbox Workspaces
+# Contrat produit de Docker Sandbox Workspaces
 
 ## Installation et version
 
@@ -9,7 +9,7 @@ Chaque publication doit être découvrable, installable et actualisable depuis l
 | Choix | Entrée | Résultat attendu |
 | --- | --- | --- |
 | Workspace | Recipe **Docker Sandbox** dans un projet Git | Copie distante du commit demandé, sans inclure les modifications locales non enregistrées dans Git. |
-| Mission | Identifiant stable dans le panneau **Sandbox Workspaces** | Dossier distant indépendant de Git, réutilisé avec le même identifiant. |
+| Mission | Identifiant stable dans le panneau **Docker Sandbox Workspaces** | Dossier distant indépendant de Git, réutilisé avec le même identifiant. |
 
 Workspace utilise une origine HTTPS sans identifiants, paramètres ni fragment, et un commit complet. Si Orca ne fournit pas l’origine ou le commit, le worker les vérifie dans le checkout local. Toute indication contradictoire bloque le rattachement.
 

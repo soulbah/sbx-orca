@@ -1,10 +1,10 @@
 {
   "manifestVersion": 2,
   "id": "sbx-orca",
-  "name": "Sandbox Workspaces",
+  "name": "Docker Sandbox Workspaces",
   "version": "2026.1220.4",
   "license": "MIT",
-  "description": "Open a Git project or an empty folder in Docker Sandboxes. Review each plan or preauthorize specific configurations for bots.",
+  "description": "Run agents in Docker Sandboxes. Start from a Git commit or an empty folder. Suspend and resume with your files intact.",
   "engines": {
     "orca": ">=1.4.315"
   },
@@ -15,7 +15,7 @@
     "panels": [
       {
         "id": "sandboxes",
-        "title": "Sandbox Workspaces",
+        "title": "Docker Sandbox Workspaces",
         "icon": "blocks",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -26,7 +26,7 @@
         "id": "sandboxes",
         "icon": "blocks",
         "text": "SBX",
-        "tooltip": "Sandbox Workspaces"
+        "tooltip": "Docker Sandbox Workspaces"
       }
     ],
     "vmRecipes": [
@@ -42,12 +42,12 @@
   ],
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Sandbox Workspaces for Docker Sandboxes. A teal cube with a terminal and a Git branch."
+    "alt": "Docker Sandbox Workspaces. A teal cube with a terminal and a Git branch."
   },
   "screenshots": [
     {
       "path": "assets/mission.png",
-      "alt": "Mission controls in the Sandbox Workspaces sidebar.",
+      "alt": "Mission controls in the Docker Sandbox Workspaces sidebar.",
       "caption": "Start without Git. Use the same Mission ID to reconnect."
     },
     {

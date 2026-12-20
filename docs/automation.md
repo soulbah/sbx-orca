@@ -4,7 +4,7 @@ A local Orca bot can request a workspace and pass the returned target to Orca’
 
 ## Authorize a configuration
 
-1. Save the ordered SBX files in **Sandbox Workspaces**. Use canonical absolute paths. An empty list selects the built-in shell.
+1. Save the ordered SBX files in **Docker Sandbox Workspaces**. Use canonical absolute paths. An empty list selects the built-in shell.
 2. Select **Preview saved configuration**. Check the mounts, network access, commands and kits. Choose **Authorize saved configuration** only if the configuration is suitable for unattended use in both modes.
 3. Repeat for each configuration. **Revoke approval** blocks subsequent bot creation, reuse and resume under that approval. Existing sandboxes remain intact.
 
