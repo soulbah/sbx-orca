@@ -27,6 +27,7 @@ type Snapshot = {
     owner: string
     phase: string
     sandboxName: string
+    sandboxId?: string
     environmentId?: string
     workspaceSelector?: string
     projectRoot?: string
@@ -112,7 +113,7 @@ function isSnapshot(value: unknown): value is Snapshot {
   if (!isRecord(value)) return false
   return (
     Array.isArray(value.files) &&
-    value.files.length <= 32 &&
+    value.files.length <= 31 &&
     value.files.every((path) => typeof path === 'string' && path.length > 0 && path.length <= 4096) &&
     Array.isArray(value.instances) &&
     value.instances.length <= 256 &&
@@ -218,8 +219,8 @@ function parseFiles(value: string): { files: string[]; error: string | null } {
   if (new Set(files).size !== files.length) {
     return { files, error: 'Remove duplicate paths to keep merge order clear.' }
   }
-  if (files.length > 32) {
-    return { files, error: 'Use at most 32 SBX files.' }
+  if (files.length > 31) {
+    return { files, error: 'Use up to 31 files. The server kit occupies the final slot.' }
   }
   return { files, error: null }
 }
@@ -244,12 +245,44 @@ function renderInstance(instance: Instance, index: number) {
           <Badge>{ownerLabel(instance.owner)}</Badge>
         </Row>
         <Text size="xs">Instance ID: {instance.instanceId}</Text>
+        {instance.sandboxId ? <Text size="xs">Sandbox ID: {instance.sandboxId}</Text> : null}
         {instance.environmentId ? <Text size="xs">Environment: {instance.environmentId}</Text> : null}
         {instance.workspaceSelector ? <Text size="xs">Workspace: {instance.workspaceSelector}</Text> : null}
         {instance.projectRoot ? <Text size="xs">Project root: {instance.projectRoot}</Text> : null}
       </Stack>
     </Card>
   )
+}
+
+function guidance(code?: string) {
+  switch (code) {
+    case 'stopped':
+      return 'This Mission is stopped. Choose Resume to start it.'
+    case 'invalid_id':
+      return 'Use letters, numbers, underscores or hyphens. Start with a letter or number.'
+    case 'unknown_instance':
+      return 'Check the Mission ID or choose Create / reuse for a new Mission.'
+    case 'busy':
+      return 'Another request is running. Wait for it to finish.'
+    case 'expired_approval':
+    case 'cancelled':
+      return 'Approval expired or was cancelled. Request a fresh plan to continue.'
+    case 'invalid_git_context':
+      return 'Check the HTTPS origin and commit of the selected project.'
+    case 'host_commands':
+      return 'The SBX plan changes when host commands are disabled. Review your files.'
+    case 'invalid_path':
+    case 'unsafe_file':
+    case 'invalid_files':
+      return 'Check file paths, ownership and permissions. Use regular files without symlinks.'
+    case 'identity_conflict':
+    case 'recovery_required':
+      return 'Check the saved sandbox ID and original SBX files before reconnecting.'
+    case 'port_unavailable':
+      return 'Check the saved loopback port for another listener.'
+    default:
+      return 'Check Docker sign-in, SBX configuration and the exact sandbox state before retrying.'
+  }
 }
 
 function renderJob(job: Job, index: number, actionsDisabled: boolean) {
@@ -274,7 +307,7 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
         {job.phase === 'approval' ? (
           <>
             <Text muted size="xs">
-              Review complete plan before approving or cancelling this request.
+              Review the files, mounts and permissions. Approval applies to this plan once.
             </Text>
             {hasPlan ? <Code block>{job.plan}</Code> : null}
             {!reviewable ? (
@@ -304,7 +337,7 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
         ) : null}
         {job.phase === 'failed' ? (
           <Callout tone="danger" title="Request failed">
-            Worker marked this request failed. Refresh and verify sandbox state before retrying.
+            {guidance(job.error)}
           </Callout>
         ) : null}
         {job.phase === 'ready' ? (
@@ -353,8 +386,8 @@ export default function Panel() {
         </Callout>
       ) : null}
       {snapshot?.error ? (
-        <Callout tone="danger" title="Worker reported a problem">
-          Refresh to check current sandbox state.
+        <Callout tone="danger" title="Request failed">
+          {guidance(snapshot.error)}
         </Callout>
       ) : null}
 
@@ -444,11 +477,10 @@ export default function Panel() {
       <Card title="Workspace VM Recipe" description="For an existing Git project in Orca Workspace.">
         <Stack gap="xs">
           <Text>
-            Choose Docker Sandbox from Workspace’s VM Recipe menu. Copy the recipe’s instance ID above to
-            inspect or resume it.
+            Choose Docker Sandbox from the project’s VM Recipe menu. Resume Git workspaces from Orca.
           </Text>
           <Text muted size="xs">
-            Recipe approvals appear below under Workspace recipe owner.
+            Review the Workspace plan below before creation.
           </Text>
         </Stack>
       </Card>

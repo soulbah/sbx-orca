@@ -375,9 +375,14 @@ async function inspectLock(lockPath) {
   if (dirStats.isSymbolicLink() || !dirStats.isDirectory() || !modeIsPrivate(dirStats, 0o700)) {
     throw storeError('ERR_STORE_LOCK', 'unsafe store lock')
   }
-  const entries = await boundedNames(lockPath, 1).catch(() => {
+  let entries
+  try {
+    entries = await readdir(lockPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { missing: true }
     throw storeError('ERR_STORE_LOCK', 'unsafe store lock')
-  })
+  }
+  if (entries.length > 1) throw storeError('ERR_STORE_LOCK', 'unsafe store lock')
   for (const name of entries) {
     if (name !== 'owner.json' && !/^\.owner-[0-9a-f]{32}$/.test(name)) {
       throw storeError('ERR_STORE_LOCK', 'unsafe store lock')
@@ -392,7 +397,8 @@ async function inspectLock(lockPath) {
     throw storeError('ERR_STORE_LOCK', 'unsafe store lock')
   }
   if (!ownerStats) return { dirStats, missingOwner: true }
-  const contents = await readJsonFile(ownerPath, 512)
+  const contents = await readJsonFile(ownerPath, 512, true)
+  if (!contents) return { dirStats, missingOwner: true }
   const owner = readLockRecord(contents.value)
   if (contents.text !== `${JSON.stringify(owner)}\n`) throw storeError('ERR_STORE_LOCK', 'invalid store lock')
   return { dirStats, owner }
@@ -721,8 +727,11 @@ export class Store {
     const { record, encoded } = normalizeRecord(state)
     const target = join(this.#dir, recordFilename(record.instanceId))
     const existing = await checkedFileStats(target)
-    if (existing && existing.size > MAX_RECORD_BYTES)
-      throw storeError('ERR_STORE_CORRUPT', 'invalid store record')
+    if (existing) {
+      if (existing.size > MAX_RECORD_BYTES)
+        throw storeError('ERR_STORE_CORRUPT', 'invalid store record')
+      await readRecordFile(target, record.instanceId)
+    }
     const temp = join(this.#dir, `.tmp-${randomBytes(16).toString('hex')}`)
     let handle
     try {

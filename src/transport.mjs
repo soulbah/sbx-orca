@@ -101,7 +101,7 @@ function validate(run, st, options) {
 async function command(run, tool, args, timeout, category = 'command_failed') {
   let output
   try {
-    output = await run(tool, args, { timeout })
+    output = await run(tool, args, { input: '', timeout })
   } catch {
     fail(category)
   }
@@ -170,6 +170,7 @@ function jsonObjects(text) {
 function pairingCode(text, root) {
   const codes = new Set()
   for (const object of jsonObjects(text)) {
+    if (Object.hasOwn(object, 'ok') && object.ok !== true) continue
     if (root && (object.schemaVersion !== 1 || object.projectRoot !== root)) continue
     const result = object.result && typeof object.result === 'object' ? object.result : {}
     for (const value of [
@@ -208,6 +209,7 @@ function portNumber(value, required) {
     if (required) fail('malformed_output')
     return null
   }
+  if (typeof value !== 'number' && typeof value !== 'string') fail('malformed_output')
   const number = typeof value === 'number' ? value : Number(value)
   if (!Number.isInteger(number) || number < 1 || number > 65535) fail('malformed_output')
   return number
@@ -495,7 +497,7 @@ async function pairMission(run, st, code, runtimeId, mapping) {
       !validId(env?.id) ||
       typeof env?.name !== 'string' ||
       !env.name ||
-      (env.runtimeId != null && !validId(env.runtimeId)) ||
+      !validId(env.runtimeId) ||
       (env.installationId != null && !validId(env.installationId))
     )
       fail('environment_conflict')

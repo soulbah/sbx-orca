@@ -32,17 +32,30 @@ export async function startWorker(orca, root, runner) {
 
   async function snapshot(error) {
     const instances = records.map(
-      ({ instanceId, owner, phase, sandboxName, environmentId, workspaceSelector, projectRoot }) => ({
+      ({
         instanceId,
         owner,
         phase,
         sandboxName,
+        sandboxId,
+        environmentId,
+        workspaceSelector,
+        projectRoot
+      }) => ({
+        instanceId,
+        owner,
+        phase,
+        sandboxName,
+        sandboxId,
         environmentId,
         workspaceSelector,
         projectRoot
       })
     )
-    return JSON.parse(JSON.stringify({ files, instances, jobs: [...jobs.values()], error }))
+    const activity = [...jobs.values()]
+      .reverse()
+      .sort((a, b) => Number(b.phase === 'approval') - Number(a.phase === 'approval'))
+    return JSON.parse(JSON.stringify({ files, instances, jobs: activity, error }))
   }
   async function publish() {
     const count = pending.size

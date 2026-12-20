@@ -151,6 +151,7 @@ test('store rejects symlink and malformed record files', async (t) => {
     await rm(statePath)
     await writeFile(statePath, `{"instanceId":"instance-1","instanceId":"instance-1"}\n`, { mode: 0o600 })
     await assert.rejects(store.read('instance-1'), { code: 'ERR_STORE_CORRUPT' })
+    await assert.rejects(store.write(record()), { code: 'ERR_STORE_CORRUPT' })
   })
 })
 
