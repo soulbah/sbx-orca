@@ -1,8 +1,8 @@
-# Contrat produit de sbx-orca
+# Contrat produit de Sandbox Workspaces
 
 ## Installation
 
-Sur un profil Orca vierge avec Docker Sandboxes configuré, l’utilisateur recherche `sbx-orca` dans **Settings → Plugins**, ouvre la fiche du catalogue communautaire et approuve les permissions. Orca installe et active le plugin. La mise à jour conserve les identités existantes et la configuration SBX.
+Sur un profil Orca vierge avec Docker Sandboxes configuré, l’utilisateur recherche **Sandbox Workspaces** dans **Settings → Plugins**, ouvre la fiche du catalogue communautaire et approuve les permissions. Orca installe et active le plugin. La mise à jour conserve les identités existantes et la configuration SBX.
 
 Le parcours ne demande ni catalogue supplémentaire, ni clonage, ni compilation, ni installation de CLI propre au plugin, ni manipulation du dossier du paquet. Une installation depuis un dossier ou une URL Git ne valide pas le référencement.
 
@@ -13,7 +13,7 @@ Chaque version correspond à un tag CalVer immuable du dépôt public. L’accep
 | Choix | Entrée | Résultat attendu |
 | --- | --- | --- |
 | Workspace | Recipe **Docker Sandbox** dans un projet Git | Orca ouvre une copie distante du commit demandé. Les modifications locales restent sur l’hôte. |
-| Mission | Identifiant stable dans le panneau **Docker Sandboxes** | Orca enregistre un dossier distant indépendant de Git. Une nouvelle demande avec le même identifiant réutilise la même instance. |
+| Mission | Identifiant stable dans le panneau **Sandbox Workspaces** | Orca enregistre un dossier distant indépendant de Git. Une nouvelle demande avec le même identifiant réutilise la même instance. |
 
 Workspace accepte une origine HTTPS sans identifiants et un commit complet. Si Orca ne fournit qu’un chemin de dépôt, le plugin vérifie localement l’origine et le commit. Toute indication contradictoire bloque le rattachement.
 

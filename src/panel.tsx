@@ -4,7 +4,6 @@ import {
   Callout,
   Card,
   Code,
-  EmptyState,
   Heading,
   Input,
   Row,
@@ -369,9 +368,9 @@ export default function Panel() {
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
         <Stack gap="xs">
-          <Heading>Docker Sandboxes</Heading>
+          <Heading>Sandbox Workspaces</Heading>
           <Text muted size="sm">
-            Configure SBX, manage Mission instances, and review Workspace requests.
+            Review each Docker Sandboxes plan before creation.
           </Text>
         </Stack>
         <Button variant="ghost" icon="refresh" disabled={controlsDisabled} onPress={() => void refresh()}>
@@ -391,7 +390,15 @@ export default function Panel() {
         </Callout>
       ) : null}
 
-      <Card title="Mission" description="Create or reopen a standalone sandbox with a stable ID.">
+      {snapshot && snapshot.jobs.length > 0 ? (
+        <Stack gap="sm">
+          <Heading level={2}>Pending approvals and activity</Heading>
+          {snapshot.jobs.map((job, index) => renderJob(job, index, stateActionsDisabled))}
+          <Separator />
+        </Stack>
+      ) : null}
+
+      <Card title="Mission" description="Start with an empty folder. No Git repository required.">
         <Stack gap="sm">
           <Input
             label="Instance ID"
@@ -402,11 +409,11 @@ export default function Panel() {
             onChange={(value) => set(instanceIdAtom, value)}
           />
           <Text muted size="xs">
-            Reuse the same ID to reopen this Mission sandbox.
+            Use the same ID to reconnect.
           </Text>
           {hasApprovalForSelected ? (
             <Callout tone="warning" title="Approval already pending">
-              Review the matching plan below before taking another action for this ID.
+              Review the matching plan above before taking another action for this ID.
             </Callout>
           ) : null}
           <Row gap="xs" wrap>
@@ -434,12 +441,16 @@ export default function Panel() {
         </Stack>
       </Card>
 
+      <Card title="Git workspace" description="Open an existing project at its current commit.">
+        <Text>Choose Docker Sandbox in the project’s VM Recipe menu. Uncommitted edits stay local.</Text>
+      </Card>
+
       <Card title="Native SBX files" description="Absolute host paths in merge order, one file per line.">
         <Stack gap="sm">
           <Textarea
             label="Ordered SBX file paths"
             value={filesDraft}
-            rows={5}
+            rows={3}
             disabled={stateActionsDisabled}
             onChange={(value) => set(filesDraftAtom, value)}
             placeholder="/absolute/path/to/workload.yaml"
@@ -456,7 +467,7 @@ export default function Panel() {
           ) : null}
           {snapshot !== null && !snapshot.error && !filesResult.error && filesResult.files.length === 0 ? (
             <Callout tone="neutral" title="Shell default">
-              Empty list uses a shell workload and appends the bundled Orca Server kit automatically.
+              Leave this empty for a shell with Orca Server and no host project mount.
             </Callout>
           ) : null}
           {snapshot !== null && !snapshot.error && !filesResult.error && filesResult.files.length > 0 ? (
@@ -473,38 +484,6 @@ export default function Panel() {
           </Button>
         </Stack>
       </Card>
-
-      <Card title="Workspace VM Recipe" description="For an existing Git project in Orca Workspace.">
-        <Stack gap="xs">
-          <Text>
-            Choose Docker Sandbox from the project’s VM Recipe menu. Resume Git workspaces from Orca.
-          </Text>
-          <Text muted size="xs">
-            Review the Workspace plan below before creation.
-          </Text>
-        </Stack>
-      </Card>
-
-      <Separator />
-
-      <Stack gap="sm">
-        <Heading level={2}>Pending approvals and activity</Heading>
-        {snapshot === null ? (
-          <EmptyState
-            title={busy === 'loading' ? 'Loading sandbox state' : 'No sandbox state loaded'}
-            description="Refresh to read instances and approval requests."
-          />
-        ) : snapshot.jobs.length === 0 ? (
-          <EmptyState
-            title="No active requests"
-            description="Mission and Workspace recipe approvals will appear here."
-          />
-        ) : (
-          <Stack gap="sm">
-            {snapshot.jobs.map((job, index) => renderJob(job, index, stateActionsDisabled))}
-          </Stack>
-        )}
-      </Stack>
 
       <Stack gap="sm">
         <Heading level={2}>Instances</Heading>

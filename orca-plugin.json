@@ -1,10 +1,10 @@
 {
   "manifestVersion": 2,
   "id": "sbx-orca",
-  "name": "sbx-orca",
-  "version": "2026.1220.1",
+  "name": "Sandbox Workspaces",
+  "version": "2026.1220.2",
   "license": "MIT",
-  "description": "Open a Git workspace or an independent folder in Docker Sandboxes with Remote Orca Server.",
+  "description": "Open a Git project or an empty folder in Docker Sandboxes. Review each plan before creation. Orca connects you automatically.",
   "engines": {
     "orca": ">=1.4.315"
   },
@@ -15,7 +15,7 @@
     "panels": [
       {
         "id": "sandboxes",
-        "title": "Docker Sandboxes",
+        "title": "Sandbox Workspaces",
         "icon": "blocks",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -26,7 +26,7 @@
         "id": "sandboxes",
         "icon": "blocks",
         "text": "SBX",
-        "tooltip": "Docker Sandboxes"
+        "tooltip": "Sandbox Workspaces"
       }
     ],
     "vmRecipes": [
@@ -38,6 +38,22 @@
   "capabilities": [
     {
       "kind": "storage:own"
+    }
+  ],
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Sandbox Workspaces for Docker Sandboxes. A teal cube with a terminal and a Git branch."
+  },
+  "screenshots": [
+    {
+      "path": "assets/mission.png",
+      "alt": "Mission controls in the Sandbox Workspaces sidebar.",
+      "caption": "Start without Git. Use the same Mission ID to reconnect."
+    },
+    {
+      "path": "assets/review.png",
+      "alt": "Example Docker Sandboxes plan with approval and cancellation controls.",
+      "caption": "Review the workload and mounts before approving a single creation."
     }
   ]
 }

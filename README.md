@@ -1,4 +1,6 @@
-# sbx-orca
+# Sandbox Workspaces
+
+![Sandbox Workspaces for Docker Sandboxes](assets/cover.png)
 
 Open an Orca workspace inside Docker Sandboxes. Review the native SBX plan in Orca, approve it and let the plugin start Remote Orca Server and connect over loopback.
 
@@ -9,13 +11,23 @@ Open an Orca workspace inside Docker Sandboxes. Review the native SBX plan in Or
 
 ## Install
 
-On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Search the community catalog for **sbx-orca** by **soulbah**. Review the worker permissions and install the plugin. Orca runs the source directly.
+On macOS, sign in to Docker Sandboxes and open **Settings → Plugins** in Orca Desktop 1.4.315 or later. Search the community catalog for **Sandbox Workspaces** by **soulbah**. Review the worker permissions and install the plugin. Orca runs the source directly.
 
-If the [catalog entry](https://orca.dev/plugins/soulbah/sbx-orca) is still indexing, use the repository URL `https://github.com/soulbah/sbx-orca` in Orca’s plugin installer.
+Check the [catalog listing](https://orca.dev/plugins/soulbah/sbx-orca) for the plugin ID `soulbah.sbx-orca`.
+
+## Why Orca shows “Full access”
+
+The worker runs on your Mac with your account’s permissions. It calls Docker Sandboxes to manage the sandbox, Git to identify your project revision and Orca to connect the remote workspace. The sandbox isolates the workload. It does not restrict the host worker.
+
+- **Before creation**, review the plan in the sidebar. Approval applies once. Cancel to leave the sandbox uncreated.
+- **By default**, the shell starts without a host project mount. Check any mounts your own SBX files add.
+- **On connection**, the server uses a loopback port. The plugin keeps instance records under `~/.sbx-orca` and leaves pairing codes out of those records.
+
+[Inspect the worker source](src/worker.mjs) · [Review host commands](src/host.mjs) · [Security policy](SECURITY.md)
 
 ## First connection
 
-1. Open **Docker Sandboxes** in the sidebar. Leave the file list empty to use a shell with the bundled Orca Server kit.
+1. Open **Sandbox Workspaces** in the sidebar. Leave the file list empty to use a shell with the bundled Orca Server kit.
 2. Enter `shell-01` under **Mission** and select **Create / reuse**.
 3. Review the plan under **Pending approvals and activity**. Approve only the files, mounts and permissions you expect.
 4. When the instance shows `ready`, use the environment and workspace listed under **Instances**.
