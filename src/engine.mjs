@@ -4,6 +4,26 @@ import { validId } from './bridge.mjs'
 const requireMatch = (ok) => {
   if (!ok) throw Error('identity_conflict')
 }
+// Names are labels only. Ownership still requires the recorded native IDs.
+export function sandboxLabel(instanceId, git) {
+  const mode = git ? 'workspace' : 'mission'
+  const source = git
+    ? (new URL(git.url).pathname
+        .split('/')
+        .filter(Boolean)
+        .at(-1)
+        ?.replace(/\.git$/i, '') ?? '')
+    : instanceId
+  let label = source
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+  if (label.startsWith(mode + '-')) label = label.slice(mode.length + 1)
+  const suffix = hash(instanceId).slice(0, 8)
+  label = label.slice(0, 63 - mode.length - suffix.length - 2).replace(/-+$/, '')
+  return [mode, label === mode ? '' : label, suffix].filter(Boolean).join('-')
+}
+
 export class Engine {
   constructor({ store, run, dir, sbx, workspace, transport, review }) {
     Object.assign(this, { store, run, dir, sbx, workspace, transport, review })
@@ -18,10 +38,9 @@ export class Engine {
     )
       throw Error('invalid_request')
     const { store, run, dir, sbx, workspace, transport } = this
-    const sandboxName = 'sbxo-' + hash(instanceId).slice(0, 32)
     const previous = await store.withLock(() => store.read(instanceId))
     if (previous) {
-      requireMatch(previous.owner === owner && previous.sandboxName === sandboxName)
+      requireMatch(previous.owner === owner)
       if (request.expectedSandboxId) requireMatch(request.expectedSandboxId === previous.sandboxId)
       if (request.files && previous.files)
         requireMatch(JSON.stringify(request.files) === JSON.stringify(previous.files))
@@ -37,6 +56,10 @@ export class Engine {
           ? previous.git
           : await workspace.gitContext(run, hints)
         : undefined
+    const label = sandboxLabel(instanceId, git)
+    const sandboxName = previous?.sandboxName ?? label
+    if (previous && sandboxName !== label)
+      requireMatch(sandboxName === 'sbxo-' + hash(instanceId).slice(0, 32))
     if (previous?.phase === 'deleted') {
       if (
         action === 'status' ||

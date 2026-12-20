@@ -77,7 +77,7 @@ export async function fingerprint(run, sbx, dir, paths) {
     throw Error('profile_unavailable')
   }
 
-  const referenceName = `sbxo-${current.profileHash.slice(0, 32)}`
+  const referenceName = `plan-preview-${current.profileHash.slice(0, 8)}`
   const plan = await sbx.plan(run, referenceName, current.files)
   const canonicalPlan = normalizedPlan(plan, referenceName)
   const fresh = await profile(dir, paths)
