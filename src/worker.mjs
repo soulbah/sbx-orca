@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { listen, validId } from './bridge.mjs'
 import { run, privateDir, profile } from './host.mjs'
-import { fingerprint, matches } from './approval.mjs'
+import { fingerprint, matches, permits } from './approval.mjs'
 import { Store } from './store.mjs'
 import { Engine } from './engine.mjs'
 import * as sbx from './sbx.mjs'
@@ -150,13 +150,7 @@ export async function startWorker(orca, root, runner) {
   async function bot(input, signal) {
     const owner = input.mode === 'workspace' ? 'recipe' : 'mission'
     const { action, instanceId, confirmSandboxId, workValidated } = input
-    const permitted = (paths, digest, grant) =>
-      approvals.some(
-        (a) =>
-          JSON.stringify(a.files) === JSON.stringify(paths) &&
-          (!digest || a.profileHash === digest) &&
-          (!grant || grant === a.approvalHash)
-      )
+    const permitted = (paths, digest, grant) => permits(approvals, paths, digest, grant)
     const approve = (plan, name, profileHash) =>
       approvals.find((a) => a.profileHash === profileHash && matches(plan, name, profileHash, a.approvalHash))
         ?.approvalHash
@@ -187,7 +181,28 @@ export async function startWorker(orca, root, runner) {
       projectRoot
     }
   }
-  const close = await listen(dir, start, bot)
+  async function configurations({ action, files: paths }) {
+    if (configuring || active.size) throw Error('busy')
+    configuring = true
+    try {
+      if (action === 'revoke') {
+        const next = approvals.filter((a) => JSON.stringify(a.files) !== JSON.stringify(paths))
+        const revoked = next.length !== approvals.length
+        if (revoked) {
+          await orca.storage.set('approvals', next)
+          approvals = next
+          void publish()
+        }
+        return { files: paths, approved: false, revoked }
+      }
+      const current = await fingerprint(runner, sbx, dir, paths)
+      const approved = permits(approvals, paths, current.profileHash, current.approvalHash)
+      return { files: paths, plan: current.plan, approvalHash: current.approvalHash, approved }
+    } finally {
+      configuring = false
+    }
+  }
+  const close = await listen(dir, start, bot, configurations)
   stop = () => {
     for (const review of pending.values()) review.settle(false)
     close()

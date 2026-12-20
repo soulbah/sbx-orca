@@ -632,6 +632,13 @@ async function readRecordFile(file, expectedInstanceId = null) {
   return record
 }
 
+// A diagnostic snapshot must not acquire a lock or repair stale artifacts.
+export async function inspectRecord(dir, instanceId) {
+  if (typeof instanceId !== 'string' || !INSTANCE_ID.test(instanceId)) throw Error('invalid_id')
+  await assertPrivateDirectory(dir)
+  return readRecordFile(join(dir, recordFilename(instanceId)), instanceId)
+}
+
 async function cleanupArtifacts(dir) {
   const entries = await boundedNames(dir, MAX_DIRECTORY_ENTRIES)
   for (const name of entries) {

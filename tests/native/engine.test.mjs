@@ -240,6 +240,49 @@ test('automatic creation needs an approved configuration and an exact plan', asy
   await assert.rejects(engine.execute(request, []), /approval_required/)
 })
 
+for (const owner of ['mission', 'recipe']) {
+  test(`automatic ${owner} reuse and resume reject native plan drift before mutation`, async (t) => {
+    const { engine, state } = await setup(t, owner)
+    const grant = 'a'.repeat(64)
+    let currentGrant = grant
+    let unavailable = false
+    engine.planFingerprint = async () => {
+      if (unavailable) throw Error('unsupported_plan')
+      return { profileHash: state.records.get('test').profileHash, approvalHash: currentGrant }
+    }
+    let connects = 0
+    const connect = engine.transport.connect
+    engine.transport.connect = async (...args) => {
+      connects++
+      return connect(...args)
+    }
+    const request = {
+      instanceId: 'test',
+      owner,
+      bot: true,
+      action: 'ensure',
+      permitted: () => true,
+      approve: () => grant
+    }
+    await engine.execute(request, [])
+    await engine.execute(request, [])
+    assert.equal(connects, 2)
+    currentGrant = 'b'.repeat(64)
+    await assert.rejects(engine.execute(request, []), /approval_required/)
+    state.native.state = 'stopped'
+    await assert.rejects(engine.execute({ ...request, action: 'resume' }, []), /approval_required/)
+    assert.equal(state.restarts, 0)
+    assert.equal(connects, 2)
+    unavailable = true
+    await assert.rejects(engine.execute({ ...request, action: 'resume' }, []), /unsupported_plan/)
+    assert.equal(state.records.get('test').phase, 'ready')
+    unavailable = false
+    currentGrant = grant
+    await engine.execute({ ...request, action: 'resume' }, [])
+    assert.equal(state.restarts, 1)
+  })
+}
+
 test('names identify the mode and project without leaking the origin or colliding after normalization', () => {
   const origin = { url: 'https://example.org/team/Hello-World.git/' }
   assert.match(sandboxLabel('opaque-id', origin), /^git-hello-world-[a-f0-9]{8}$/)

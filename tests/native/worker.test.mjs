@@ -101,7 +101,7 @@ test('panel grants bind bot requests to reviewed bytes and can be revoked', asyn
       throw Error('synthetic end')
     }
   )
-  const request = () =>
+  const request = (mode = 'mission') =>
     new Promise((resolve, reject) => {
       const req = http.request(
         {
@@ -118,18 +118,49 @@ test('panel grants bind bot requests to reviewed bytes and can be revoked', asyn
       )
       req.on('error', reject)
       req.end(
-        JSON.stringify({ instanceId: 'test-' + creates, mode: 'mission', action: 'ensure', files: [file] })
+        JSON.stringify({
+          instanceId: 'test-' + creates,
+          mode,
+          action: 'ensure',
+          files: [file],
+          ...(mode === 'workspace'
+            ? { git: { url: 'https://example.org/repo.git', commit: 'a'.repeat(40) } }
+            : {})
+        })
       )
+    })
+  const config = (action) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath: join(dir, 'recipe.sock'),
+          method: 'POST',
+          path: '/v1/configurations',
+          headers: { host: 'localhost', 'content-type': 'application/json' }
+        },
+        (res) => {
+          let data = ''
+          res.on('data', (chunk) => (data += chunk))
+          res.on('end', () => resolve(JSON.parse(data)))
+        }
+      )
+      req.on('error', reject)
+      req.end(JSON.stringify({ action, files: [file] }))
     })
   const act = (action, params = {}) => handlers.action({ action, ...params })
   await act('configure', { files: [file] })
   assert.equal(await request(), 'approval_required')
+  assert.equal(await request('workspace'), 'approval_required')
+  assert.equal((await config('preview')).approved, false)
+  assert.equal((await config('authorize')).category, 'invalid_request')
   const { token } = (await act('preview')).preview
   const granted = await act('authorize', { token })
   assert.equal(granted.approvals.length, 1)
   assert.equal((await act('authorize', { token })).error, 'expired_approval')
+  assert.equal((await config('check')).approved, true)
   drift = '  + extra\n'
   assert.equal(await request(), 'approval_required')
+  assert.equal((await config('check')).approved, false)
   drift = ''
   await writeFile(file, 'agent: changed')
   assert.equal(await request(), 'approval_required')
@@ -137,7 +168,16 @@ test('panel grants bind bot requests to reviewed bytes and can be revoked', asyn
   assert.equal(creates, 0)
   await request()
   assert.equal(creates, 1)
-  await act('revoke', { approvalHash: granted.approvals[0].approvalHash })
+  await rm(file)
+  assert.equal((await config('revoke')).revoked, true)
+  assert.equal((await config('revoke')).revoked, false)
+  await writeFile(file, 'agent: shell')
   assert.equal(await request(), 'approval_required')
+  assert.equal(await request('workspace'), 'approval_required')
+  const renewed = await act('preview')
+  await act('authorize', { token: renewed.preview.token })
+  assert.equal((await config('check')).approved, true)
+  await act('revoke', { approvalHash: granted.approvals[0].approvalHash })
+  assert.equal((await config('check')).approved, false)
   assert.equal(creates, 1)
 })

@@ -469,6 +469,8 @@ function guidance(code?: string) {
     case 'identity_conflict':
     case 'recovery_required':
       return 'Check the saved sandbox ID and original SBX files before reconnecting.'
+    case 'workspace_incomplete':
+      return 'Check the remote project registration and workspace selector. Save your files before recovery.'
     case 'port_unavailable':
       return 'Check the saved loopback port for another listener.'
     default:

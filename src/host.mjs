@@ -58,8 +58,8 @@ export async function run(tool, args, { input = '', timeout = 120000 } = {}) {
   })
 }
 
-export async function privateDir(dir) {
-  await mkdir(dir, { mode: 0o700, recursive: true })
+export async function privateDir(dir, readOnly = false) {
+  if (!readOnly) await mkdir(dir, { mode: 0o700, recursive: true })
   const info = await lstat(dir)
   if (!info.isDirectory() || info.uid !== process.getuid() || info.mode & 0o077)
     throw Error('unsafe_directory')
@@ -84,15 +84,15 @@ async function pin(path) {
 
 // Keep the kit path stable across catalog updates when its contents match.
 // SBX stores paths in the environment, so an install hash is not a suitable path.
-export async function profile(dir, paths) {
+export async function profile(dir, paths, readOnly = false) {
   dir = await realpath(dir)
   if (!Array.isArray(paths) || paths.length > 31 || new Set(paths).size !== paths.length)
     throw Error('invalid_files')
   const hashes = await Promise.all(paths.map(pin))
   const kit = await Promise.all(kitNames.map((name) => readFile(join(root, name))))
   const kitHash = hash(kit.map(hash).join(''))
-  const assets = await privateDir(join(dir, kitHash))
-  const target = await privateDir(join(assets, 'orca-server'))
+  const assets = await privateDir(join(dir, kitHash), readOnly)
+  const target = await privateDir(join(assets, 'orca-server'), readOnly)
   const yaml = join(assets, paths.length ? 'server.yaml' : 'shell.yaml')
   const first = paths.length
     ? ''
@@ -103,7 +103,7 @@ export async function profile(dir, paths) {
     [yaml, overlay]
   ]) {
     try {
-      await writeFile(file, content, { flag: 'wx', mode: 0o600 })
+      if (!readOnly) await writeFile(file, content, { flag: 'wx', mode: 0o600 })
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
     }

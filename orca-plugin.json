@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sbx-orca",
   "name": "Docker Sandbox Workspaces",
-  "version": "2026.1220.6",
+  "version": "2026.1220.7",
   "license": "MIT",
   "description": "Run agents in Docker Sandboxes. Start from a Git commit or an empty folder. Suspend and resume with your files intact.",
   "engines": {
