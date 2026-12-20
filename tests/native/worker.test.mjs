@@ -1,3 +1,5 @@
+import http from 'node:http'
+import { realpath, writeFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -63,4 +65,79 @@ test('only the current approval can authorize its specific sandbox', async (t) =
   assert.ok(!JSON.stringify(result).includes('private data'))
   assert.ok(!result.plan && !result.token)
   await wait(40)
+})
+
+test('panel grants bind bot requests to reviewed bytes and can be revoked', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'sbx-grant-')))
+  t.after(async () => {
+    deactivate()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const handlers = {},
+    storage = new Map()
+  const file = join(dir, 'native.yaml')
+  await writeFile(file, 'agent: shell')
+  let creates = 0,
+    drift = ''
+  await startWorker(
+    {
+      panels: {
+        handle(k, f) {
+          handlers[k] = f
+        },
+        post() {}
+      },
+      storage: { get: (k) => storage.get(k), set: (k, v) => storage.set(k, v) },
+      host: { async call() {} }
+    },
+    dir,
+    async (tool, args) => {
+      assert.equal(tool, 'sbx')
+      if (args[1] === 'ls') return '[]'
+      const name = args[args.indexOf('--name') + 1]
+      if (args[2] === 'plan')
+        return `\nENVIRONMENT\n  Name:   ${name}\n\nSANDBOX\n  + ${name}\n${drift}  ○ not approved yet — applying asks once\n`
+      if (args[2] === 'create') creates++
+      throw Error('synthetic end')
+    }
+  )
+  const request = () =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath: join(dir, 'recipe.sock'),
+          method: 'POST',
+          path: '/v1/instances',
+          headers: { host: 'localhost', 'content-type': 'application/json' }
+        },
+        (res) => {
+          let data = ''
+          res.on('data', (chunk) => (data += chunk))
+          res.on('end', () => resolve(JSON.parse(data).category))
+        }
+      )
+      req.on('error', reject)
+      req.end(
+        JSON.stringify({ instanceId: 'test-' + creates, mode: 'mission', action: 'ensure', files: [file] })
+      )
+    })
+  const act = (action, params = {}) => handlers.action({ action, ...params })
+  await act('configure', { files: [file] })
+  assert.equal(await request(), 'approval_required')
+  const { token } = (await act('preview')).preview
+  const granted = await act('authorize', { token })
+  assert.equal(granted.approvals.length, 1)
+  assert.equal((await act('authorize', { token })).error, 'expired_approval')
+  drift = '  + extra\n'
+  assert.equal(await request(), 'approval_required')
+  drift = ''
+  await writeFile(file, 'agent: changed')
+  assert.equal(await request(), 'approval_required')
+  await writeFile(file, 'agent: shell')
+  assert.equal(creates, 0)
+  await request()
+  assert.equal(creates, 1)
+  await act('revoke', { approvalHash: granted.approvals[0].approvalHash })
+  assert.equal(await request(), 'approval_required')
+  assert.equal(creates, 1)
 })

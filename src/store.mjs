@@ -7,9 +7,12 @@ import { join, posix, resolve, isAbsolute } from 'node:path'
 const DEFAULT_LOCK_TIMEOUT_MS = 5000
 const LOCK_POLL_MS = 20
 const LOCK_INIT_GRACE_MS = 250
-const MAX_RECORD_BYTES = 16 * 1024
+const MAX_RECORD_BYTES = 512 * 1024
 const MAX_LIST_ENTRIES = 10000
 const MAX_DIRECTORY_ENTRIES = MAX_LIST_ENTRIES + 16
+const MAX_FILES = 31
+const MAX_FIELD_STRING_LENGTH = 4096
+const MAX_FILE_PATH_LENGTH = 4096
 
 const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const NATIVE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
@@ -22,6 +25,9 @@ const PHASES = new Set([
   'restarting',
   'awaiting_consent',
   'created',
+  'suspending',
+  'deleting',
+  'deleted',
   'provisioning',
   'ready',
   'suspended',
@@ -38,7 +44,14 @@ const OPTIONAL_STRING_FIELDS = [
   'environmentId',
   'workspaceSelector'
 ]
-const ALLOWED_FIELDS = new Set([...REQUIRED_FIELDS, ...OPTIONAL_STRING_FIELDS, 'git'])
+const ALLOWED_FIELDS = new Set([
+  ...REQUIRED_FIELDS,
+  ...OPTIONAL_STRING_FIELDS,
+  'files',
+  'automated',
+  'approvalHash',
+  'git'
+])
 
 const storeError = (code, message) => Object.assign(new Error(message), { code })
 
@@ -84,12 +97,37 @@ function validateAbsolutePath(value) {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
-    value.length <= 4096 &&
+    value.length <= MAX_FILE_PATH_LENGTH &&
     posix.isAbsolute(value) &&
     value !== '/' &&
     posix.normalize(value) === value &&
     !/[\0\r\n]/.test(value)
   )
+}
+
+function validateFiles(value) {
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_FILES ||
+    Reflect.ownKeys(value).length !== value.length + 1
+  ) {
+    return false
+  }
+  const seen = new Set()
+  for (let index = 0; index < value.length; index++) {
+    if (!Object.hasOwn(value, index)) return false
+    const path = value[index]
+    if (
+      typeof path !== 'string' ||
+      path.length > MAX_FILE_PATH_LENGTH ||
+      !validateAbsolutePath(path) ||
+      seen.has(path)
+    ) {
+      return false
+    }
+    seen.add(path)
+  }
+  return true
 }
 
 function validateWorkspaceSelector(value) {
@@ -183,7 +221,11 @@ function normalizeRecord(record) {
   for (const field of OPTIONAL_STRING_FIELDS) {
     if (!Object.hasOwn(record, field)) continue
     const value = record[field]
-    if (typeof value !== 'string' || value.length > 4096 || /[\0\r\n]/.test(value)) {
+    if (
+      typeof value !== 'string' ||
+      value.length > MAX_FIELD_STRING_LENGTH ||
+      /[\0\r\n]/.test(value)
+    ) {
       throw storeError('ERR_STORE_RECORD', 'invalid store record')
     }
     if (
@@ -201,6 +243,20 @@ function normalizeRecord(record) {
       throw storeError('ERR_STORE_RECORD', 'invalid store record')
     }
     result[field] = value
+  }
+  if (Object.hasOwn(record, 'files')) {
+    if (!validateFiles(record.files)) throw storeError('ERR_STORE_RECORD', 'invalid store record')
+    result.files = [...record.files]
+  }
+  if (Object.hasOwn(record, 'automated')) {
+    if (typeof record.automated !== 'boolean') throw storeError('ERR_STORE_RECORD', 'invalid store record')
+    result.automated = record.automated
+  }
+  if (Object.hasOwn(record, 'approvalHash')) {
+    if (typeof record.approvalHash !== 'string' || !SHA256.test(record.approvalHash)) {
+      throw storeError('ERR_STORE_RECORD', 'invalid store record')
+    }
+    result.approvalHash = record.approvalHash
   }
   if (Object.hasOwn(record, 'git')) {
     if (!validateGit(record.git)) throw storeError('ERR_STORE_RECORD', 'invalid store record')

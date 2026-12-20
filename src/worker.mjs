@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { listen, validId } from './bridge.mjs'
 import { run, privateDir, profile } from './host.mjs'
+import { fingerprint, matches } from './approval.mjs'
 import { Store } from './store.mjs'
 import { Engine } from './engine.mjs'
 import * as sbx from './sbx.mjs'
@@ -22,9 +23,24 @@ export default function activate(orca) {
 
 export async function startWorker(orca, root, runner) {
   const dir = await privateDir(root)
-  const store = new Store(join(dir, 'instances'))
+  const disk = new Store(join(dir, 'instances'))
+  // Wait locally before competing for the cross-process lock. An SBX build
+  // can outlast the disk lock timeout even when the owner is healthy.
+  let tail = Promise.resolve()
+  const store = {
+    read: (id) => disk.read(id),
+    write: (record) => disk.write(record),
+    list: () => disk.list(),
+    withLock(fn) {
+      const result = tail.then(() => disk.withLock(fn))
+      tail = result.catch(() => {})
+      return result
+    }
+  }
   let records = await store.withLock(() => store.list())
   let files = (await orca.storage.get('files')) ?? []
+  let approvals = (await orca.storage.get('approvals')) ?? []
+  let preview
   const active = new Map()
   const jobs = new Map()
   const pending = new Map()
@@ -38,6 +54,8 @@ export async function startWorker(orca, root, runner) {
         phase,
         sandboxName,
         sandboxId,
+        files,
+        automated,
         environmentId,
         workspaceSelector,
         projectRoot
@@ -47,6 +65,8 @@ export async function startWorker(orca, root, runner) {
         phase,
         sandboxName,
         sandboxId,
+        files,
+        automated,
         environmentId,
         workspaceSelector,
         projectRoot
@@ -55,7 +75,7 @@ export async function startWorker(orca, root, runner) {
     const activity = [...jobs.values()]
       .reverse()
       .sort((a, b) => Number(b.phase === 'approval') - Number(a.phase === 'approval'))
-    return JSON.parse(JSON.stringify({ files, instances, jobs: activity, error }))
+    return JSON.parse(JSON.stringify({ files, instances, jobs: activity, error, approvals, preview }))
   }
   async function publish() {
     const count = pending.size
@@ -127,7 +147,47 @@ export async function startWorker(orca, root, runner) {
     void publish()
     return task
   }
-  const close = await listen(dir, start)
+  async function bot(input, signal) {
+    const owner = input.mode === 'workspace' ? 'recipe' : 'mission'
+    const { action, instanceId, confirmSandboxId, workValidated } = input
+    const permitted = (paths, digest, grant) =>
+      approvals.some(
+        (a) =>
+          JSON.stringify(a.files) === JSON.stringify(paths) &&
+          (!digest || a.profileHash === digest) &&
+          (!grant || grant === a.approvalHash)
+      )
+    const approve = (plan, name, profileHash) =>
+      approvals.find((a) => a.profileHash === profileHash && matches(plan, name, profileHash, a.approvalHash))
+        ?.approvalHash
+    const state = await start(
+      {
+        owner,
+        instanceId,
+        action,
+        bot: true,
+        files: input.files,
+        hints: input.git,
+        confirmSandboxId,
+        workValidated,
+        approve,
+        permitted
+      },
+      signal
+    )
+    const { phase, sandboxName, sandboxId, environmentId, workspaceSelector, projectRoot } = state
+    return {
+      instanceId,
+      mode: input.mode,
+      phase,
+      sandboxName,
+      sandboxId,
+      environmentId,
+      workspaceSelector,
+      projectRoot
+    }
+  }
+  const close = await listen(dir, start, bot)
   stop = () => {
     for (const review of pending.values()) review.settle(false)
     close()
@@ -136,13 +196,56 @@ export async function startWorker(orca, root, runner) {
   orca.panels.handle('action', async (input) => {
     try {
       const { action, instanceId: id, token } = input
-      if (action === 'configure') {
+      if (['preview', 'authorize', 'revoke'].includes(action)) {
+        if (configuring || active.size) throw Error('busy')
+        configuring = true
+        try {
+          if (action === 'preview') {
+            const result = await fingerprint(runner, sbx, dir, files)
+            if (!result.plan || result.plan.length > 48000) throw Error('plan_unavailable')
+            preview = {
+              files: [...files],
+              plan: result.plan,
+              token: randomUUID(),
+              approvalHash: result.approvalHash,
+              expires: Date.now() + 180000
+            }
+          } else {
+            let next
+            if (action === 'authorize') {
+              const candidate = preview
+              preview = undefined
+              if (!candidate || candidate.expires < Date.now() || candidate.token !== token)
+                throw Error('expired_approval')
+              const current = await fingerprint(runner, sbx, dir, files)
+              if (candidate.approvalHash !== current.approvalHash || candidate.plan !== current.plan)
+                throw Error('plan_mismatch')
+              next = approvals.filter((a) => JSON.stringify(a.files) !== JSON.stringify(files))
+              if (next.length >= 32) throw Error('approval_limit')
+              next.push({
+                files: [...files],
+                approvalHash: current.approvalHash,
+                profileHash: current.profileHash
+              })
+            } else {
+              next = approvals.filter((a) => a.approvalHash !== input.approvalHash)
+              if (next.length === approvals.length) throw Error('approval_not_found')
+            }
+            await orca.storage.set('approvals', next)
+            approvals = next
+          }
+        } finally {
+          configuring = false
+        }
+        void publish()
+      } else if (action === 'configure') {
         if (active.size || configuring) throw Error('busy')
         configuring = true
         try {
           await profile(dir, input.files)
           await orca.storage.set('files', input.files)
           files = input.files
+          preview = undefined
         } finally {
           configuring = false
         }
@@ -151,8 +254,22 @@ export async function startWorker(orca, root, runner) {
         const request = pending.get(id)
         if (!request || request.token !== token) throw Error('expired_approval')
         request.settle(action === 'approve')
-      } else if (['ensure', 'status', 'resume'].includes(action)) {
-        void start({ instanceId: id, owner: 'mission', action }).catch(() => {})
+      } else if (['ensure', 'status', 'resume', 'suspend', 'delete'].includes(action)) {
+        const record = records.find((r) => r.instanceId === id)
+        const owner = record?.owner ?? 'mission'
+        if (
+          owner === 'recipe' &&
+          (action === 'ensure' || (!record.automated && ['status', 'resume'].includes(action)))
+        )
+          throw Error('use_recipe')
+        void start({
+          instanceId: id,
+          owner,
+          action,
+          panel: true,
+          confirmSandboxId: input.confirmSandboxId,
+          workValidated: input.workValidated
+        }).catch(() => {})
       } else throw Error('invalid_request')
       return await snapshot()
     } catch (error) {

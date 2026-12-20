@@ -2,9 +2,9 @@
   "manifestVersion": 2,
   "id": "sbx-orca",
   "name": "Sandbox Workspaces",
-  "version": "2026.1220.2",
+  "version": "2026.1220.3",
   "license": "MIT",
-  "description": "Open a Git project or an empty folder in Docker Sandboxes. Review each plan before creation. Orca connects you automatically.",
+  "description": "Open a Git project or an empty folder in Docker Sandboxes. Review each plan or preauthorize specific configurations for bots.",
   "engines": {
     "orca": ">=1.4.315"
   },

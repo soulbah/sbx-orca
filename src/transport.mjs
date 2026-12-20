@@ -33,6 +33,23 @@ function validRoot(root) {
   )
 }
 
+function validWorkspaceSelector(value) {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('id:') &&
+    value.length <= 4096 &&
+    !/[\u0000-\u001f]/.test(value)
+  )
+}
+
+function automatedRecipe(st) {
+  return st?.owner === 'recipe' && st.automated === true
+}
+
+function savedEnvironmentOwner(st) {
+  return st?.owner === 'mission' || automatedRecipe(st)
+}
+
 function validate(run, st, options) {
   if (
     typeof run !== 'function' ||
@@ -47,6 +64,7 @@ function validate(run, st, options) {
     !Number.isInteger(st.serverPort) ||
     st.serverPort < 1024 ||
     st.serverPort > 65535 ||
+    (st.automated !== undefined && typeof st.automated !== 'boolean') ||
     typeof options?.initial !== 'boolean' ||
     typeof options?.restarted !== 'boolean' ||
     (options.initial && options.restarted)
@@ -59,20 +77,20 @@ function validate(run, st, options) {
     fail('invalid_request')
   }
 
-  if (st.owner === 'mission') {
+  if (st.owner === 'mission' || automatedRecipe(st)) {
     if (options.initial) {
       if (st.environmentId || st.workspaceSelector) fail('invalid_request')
     } else if (
       !validId(st.environmentId) ||
       st.environmentId === 'local' ||
-      typeof st.workspaceSelector !== 'string' ||
-      !st.workspaceSelector.startsWith('id:') ||
-      st.workspaceSelector.length > 4096 ||
-      /[\u0000-\u001f]/.test(st.workspaceSelector)
+      !validWorkspaceSelector(st.workspaceSelector)
     ) {
       fail('invalid_request')
     }
-  } else {
+  } else if (st.owner === 'recipe' && (st.environmentId || st.workspaceSelector)) {
+    fail('invalid_request')
+  }
+  if (st.owner === 'recipe') {
     const url = st.git?.url
     const commit = st.git?.commit
     if (typeof url !== 'string' || Buffer.byteLength(url, 'utf8') > 4096) fail('invalid_request')
@@ -422,6 +440,7 @@ function envList(text) {
   if (
     response?.ok !== true ||
     !Array.isArray(response?.result?.environments) ||
+    response.result.truncated === true ||
     response.result.environments.length > 1024
   ) {
     fail('malformed_output')
@@ -444,14 +463,17 @@ function environmentEndpoint(env) {
   return port
 }
 
-function exactEnvironment(list, st, allowRotation) {
-  const collisions = list.filter(
+function relatedEnvironments(list, st) {
+  return list.filter(
     (env) =>
       env?.id === st.environmentId ||
       env?.name === st.sandboxName ||
       env?.runtimeId === st.runtimeId ||
       env?.installationId === st.installationId
   )
+}
+function exactEnvironment(list, st, allowRotation) {
+  const collisions = relatedEnvironments(list, st)
   if (collisions.length !== 1) fail('environment_mismatch')
   const env = collisions[0]
   if (
@@ -489,7 +511,7 @@ function parseAddedEnvironment(text, name, runtimeId, existingIDs) {
   return env
 }
 
-async function pairMission(run, st, code, runtimeId, mapping) {
+async function pairMission(run, st, code, runtimeId) {
   await verifyPairing(run, code, runtimeId)
   const before = await listEnvironments(run)
   for (const env of before) {
@@ -571,9 +593,17 @@ async function findWorkspace(run, st) {
     await command(run, 'orca', ['repo', 'list', '--environment', st.environmentId, '--json'], 30000)
   )
   const repos = response?.result?.repos
-  if (response?.ok !== true || !Array.isArray(repos) || repos.length > 4096) fail('workspace_incomplete')
+  if (
+    response?.ok !== true ||
+    response?.result?.truncated === true ||
+    !Array.isArray(repos) ||
+    repos.length > 4096
+  ) {
+    fail('workspace_incomplete')
+  }
   const atRoot = repos.filter((repo) => repo?.path === st.projectRoot)
-  if (atRoot.length > 1 || atRoot.some((repo) => repo.kind !== 'folder' || !validId(repo.id)))
+  const expectedKind = st.owner === 'mission' ? 'folder' : 'git'
+  if (atRoot.length > 1 || atRoot.some((repo) => repo.kind !== expectedKind || !validId(repo.id)))
     fail('workspace_incomplete')
   if (atRoot.length === 1) return atRoot[0].id
   return ''
@@ -605,25 +635,17 @@ async function readWorktree(run, st, repoId) {
 async function ensureWorkspace(run, st) {
   let repoId = await findWorkspace(run, st)
   if (!repoId) {
-    const result = json(
-      await command(
-        run,
-        'orca',
-        [
-          'repo',
-          'add',
-          '--environment',
-          st.environmentId,
-          '--path',
-          st.projectRoot,
-          '--kind',
-          'folder',
-          '--json'
-        ],
-        60000,
-        'workspace_incomplete'
-      )
-    )
+    const args = [
+      'repo',
+      'add',
+      '--environment',
+      st.environmentId,
+      '--path',
+      st.projectRoot,
+      ...(st.owner === 'mission' ? ['--kind', 'folder'] : []),
+      '--json'
+    ]
+    const result = json(await command(run, 'orca', args, 60000, 'workspace_incomplete'))
     if (result?.ok !== true) fail('workspace_incomplete')
     repoId = await findWorkspace(run, st)
     if (!repoId) fail('workspace_incomplete')
@@ -633,6 +655,45 @@ async function ensureWorkspace(run, st) {
   return selector
 }
 
+async function verifyGitWorktree(run, st) {
+  const root = await command(
+    run,
+    'sbx',
+    [
+      '--no-input',
+      'exec',
+      '--no-progress',
+      st.sandboxName,
+      'git',
+      '-C',
+      st.projectRoot,
+      'rev-parse',
+      '--show-toplevel'
+    ],
+    30000,
+    'workspace_incomplete'
+  )
+  const head = await command(
+    run,
+    'sbx',
+    [
+      '--no-input',
+      'exec',
+      '--no-progress',
+      st.sandboxName,
+      'git',
+      '-C',
+      st.projectRoot,
+      'rev-parse',
+      '--verify',
+      'HEAD'
+    ],
+    30000,
+    'workspace_incomplete'
+  )
+  if (root.trim() !== st.projectRoot || head.trim() !== st.git.commit) fail('workspace_incomplete')
+}
+
 async function verifyPort(run, st, hostPort) {
   const mapping = mappingFor(await portRows(run, st), st.serverPort)
   if (mapping.hostPort !== hostPort) fail('port_unavailable')
@@ -640,40 +701,120 @@ async function verifyPort(run, st, hostPort) {
   return mapping
 }
 
-async function verifyMission(run, st) {
-  if (
-    typeof run !== 'function' ||
-    !st ||
-    st.owner !== 'mission' ||
-    !validId(st.instanceId) ||
-    !validId(st.sandboxName) ||
-    !validId(st.sandboxId) ||
-    !validId(st.environmentId) ||
-    st.environmentId === 'local' ||
-    !validId(st.runtimeId) ||
-    !validId(st.installationId) ||
-    !validRoot(st.projectRoot) ||
-    !Number.isInteger(st.serverPort) ||
-    st.serverPort < 1024 ||
-    st.serverPort > 65535 ||
-    typeof st.workspaceSelector !== 'string' ||
-    !st.workspaceSelector.startsWith('id:') ||
-    st.workspaceSelector.length > 4096 ||
-    /[\u0000-\u001f]/.test(st.workspaceSelector)
-  )
-    fail('invalid_request')
+export async function verifyMission(run, st) {
+  if (!savedEnvironmentOwner(st)) fail('invalid_request')
+  validate(run, st, { initial: false, restarted: false })
   const env = exactEnvironment(await listEnvironments(run), st, false)
   const hostPort = environmentEndpoint(env)
   await verifyPort(run, st, hostPort)
   await remoteRuntime(run, st.environmentId, st.runtimeId)
   const repoId = await findWorkspace(run, st)
   if (!repoId || (await readWorktree(run, st, repoId)) !== st.workspaceSelector) fail('workspace_incomplete')
+  if (automatedRecipe(st)) await verifyGitWorktree(run, st)
   return {
     runtimeId: st.runtimeId,
     installationId: st.installationId,
     environmentId: st.environmentId,
     workspaceSelector: st.workspaceSelector
   }
+}
+
+function nativeRows(text, key) {
+  const response = json(text)
+  const result = response?.result
+  const rows = result?.[key]
+  if (
+    response?.ok !== true ||
+    !result ||
+    typeof result !== 'object' ||
+    result.truncated !== false ||
+    !Array.isArray(rows) ||
+    rows.length > 4096
+  ) {
+    fail('activity_unverified')
+  }
+  return rows
+}
+
+async function activityRows(run, commandName, st, auth) {
+  const args = [commandName, 'list', ...auth]
+  // Other worktrees can share this server. Check the entire runtime.
+  args.push('--json')
+  const text = await command(run, 'orca', args, 30000, 'activity_unverified')
+  return nativeRows(text, commandName === 'terminal' ? 'terminals' : 'agents')
+}
+
+export async function assertIdle(run, st) {
+  if (savedEnvironmentOwner(st)) {
+    await verifyMission(run, st)
+  } else {
+    validate(run, st, { initial: false, restarted: false })
+    if (st.owner !== 'recipe') fail('invalid_request')
+    const mapping = mappingFor(await portRows(run, st), st.serverPort)
+    const runtimeId = await localRuntime(run, st)
+    const installationId = await localInstallation(run, st)
+    if (runtimeId !== st.runtimeId || installationId !== st.installationId) fail('identity_mismatch')
+    await verifyPort(run, st, mapping.hostPort)
+    await verifyGitWorktree(run, st)
+    const code = await newPairing(run, st, mapping)
+    await verifyPairing(run, code, runtimeId)
+    const auth = ['--pairing-code', code]
+    const terminals = await activityRows(run, 'terminal', st, auth)
+    const agents = await activityRows(run, 'agent', st, auth)
+    if (terminals.length) fail('active_sessions')
+    assertNoLiveAgents(agents)
+    return true
+  }
+
+  const auth = ['--environment', st.environmentId]
+  const terminals = await activityRows(run, 'terminal', st, auth)
+  const agents = await activityRows(run, 'agent', st, auth)
+  if (terminals.length) fail('active_sessions')
+  assertNoLiveAgents(agents)
+  return true
+}
+
+function assertNoLiveAgents(agents) {
+  for (const agent of agents) {
+    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) fail('activity_unverified')
+    const state = agent.state ?? agent.status
+    if (!['working', 'blocked', 'waiting', 'done'].includes(state)) fail('activity_unverified')
+    if (Object.hasOwn(agent, 'live') && typeof agent.live !== 'boolean') fail('activity_unverified')
+    if (state !== 'done' || agent.live === true) fail('active_sessions')
+  }
+}
+
+async function verifySandboxAbsent(run, st) {
+  const rows = json(await command(run, 'sbx', ['--no-input', 'ls', '--json'], 30000))
+  if (!Array.isArray(rows) || rows.length > 10000) fail('sandbox_unverified')
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || !validId(row.id) || !validId(row.name)) {
+      fail('sandbox_unverified')
+    }
+    if (row.id === st.sandboxId || row.name === st.sandboxName) fail('sandbox_present')
+  }
+}
+
+export async function unlink(run, st) {
+  if (!savedEnvironmentOwner(st)) fail('invalid_request')
+  validate(run, st, { initial: false, restarted: false })
+  await verifySandboxAbsent(run, st)
+  const saved = await listEnvironments(run)
+  if (!relatedEnvironments(saved, st).length) return true
+  exactEnvironment(saved, st, false)
+  const removed = json(
+    await command(
+      run,
+      'orca',
+      ['environment', 'rm', '--environment', st.environmentId, '--json'],
+      60000,
+      'environment_mismatch'
+    )
+  )
+  if (removed?.ok !== true) fail('environment_mismatch')
+  const remaining = relatedEnvironments(await listEnvironments(run), st)
+  if (remaining.length) fail('environment_mismatch')
+  return true
 }
 
 async function missionBinding(run, st, restarted) {
@@ -691,9 +832,9 @@ async function startOrReuse(run, st, mode, initial, restarted, mapping) {
   if (runtimeId) {
     if (initial) fail('identity_mismatch')
     helperInstallation = await localInstallation(run, st)
-    if (st.owner === 'recipe') installationId = helperInstallation
+    if (!savedEnvironmentOwner(st)) installationId = helperInstallation
     if (runtimeId !== st.runtimeId && !restarted) fail('identity_mismatch')
-    if (st.owner === 'recipe' && installationId !== st.installationId) fail('identity_mismatch')
+    if (!savedEnvironmentOwner(st) && installationId !== st.installationId) fail('identity_mismatch')
   } else {
     let startOutput
     let startFailed = false
@@ -705,7 +846,7 @@ async function startOrReuse(run, st, mode, initial, restarted, mapping) {
     if (startFailed && initial) fail('runtime_unready')
     runtimeId = await localRuntime(run, st)
     helperInstallation = await localInstallation(run, st)
-    if (st.owner === 'recipe') installationId = helperInstallation
+    if (!savedEnvironmentOwner(st)) installationId = helperInstallation
     if (!initial && runtimeId !== st.runtimeId && !restarted) fail('identity_mismatch')
     if (!initial && installationId && installationId !== st.installationId) fail('identity_mismatch')
     return { runtimeId, installationId, startOutput }
@@ -717,11 +858,11 @@ export async function connect(run, st, options = {}) {
   const initial = options?.initial ?? false
   const restarted = options?.restarted ?? false
   validate(run, st, { initial, restarted })
-  let priorMission
+  let priorBinding
   let mapping
-  if (st.owner === 'mission' && !initial) {
-    priorMission = await missionBinding(run, st, restarted)
-    mapping = await restoreSavedPort(run, st, priorMission.hostPort, restarted)
+  if (savedEnvironmentOwner(st) && !initial) {
+    priorBinding = await missionBinding(run, st, restarted)
+    mapping = await restoreSavedPort(run, st, priorBinding.hostPort, restarted)
   } else {
     mapping = await publishDynamic(run, st)
   }
@@ -730,7 +871,7 @@ export async function connect(run, st, options = {}) {
   const runtimeId = started.runtimeId
   let installationId = started.installationId
   let code = ''
-  if (st.owner === 'recipe' || initial) {
+  if ((st.owner === 'recipe' && !automatedRecipe(st)) || initial) {
     try {
       const offer = pairingCode(started.startOutput, st.owner === 'recipe' ? st.projectRoot : '')
       code = offer
@@ -740,17 +881,17 @@ export async function connect(run, st, options = {}) {
     await verifyPairing(run, code, runtimeId)
   }
 
-  if (st.owner === 'recipe') {
+  if (st.owner === 'recipe' && !automatedRecipe(st)) {
     return { runtimeId, installationId, pairingCode: code }
   }
 
   let environmentId = st.environmentId
   if (initial) {
-    const paired = await pairMission(run, st, code, runtimeId, mapping)
+    const paired = await pairMission(run, st, code, runtimeId)
     environmentId = paired.environmentId
     installationId = paired.installationId
   } else {
-    if (!priorMission || priorMission.env.installationId !== st.installationId) fail('environment_mismatch')
+    if (!priorBinding || priorBinding.env.installationId !== st.installationId) fail('environment_mismatch')
     await waitRemoteRuntime(run, environmentId, runtimeId)
     await waitSavedEnvironment(run, environmentId, st.sandboxName, runtimeId, st.installationId)
     installationId = st.installationId
@@ -760,5 +901,3 @@ export async function connect(run, st, options = {}) {
   await verifyMission(run, { ...st, ...evidence })
   return evidence
 }
-
-export { verifyMission }

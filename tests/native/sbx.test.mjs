@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { create, inspect, plan, restart } from '../../src/sbx.mjs'
+import { create, inspect, plan, remove, restart, suspend } from '../../src/sbx.mjs'
 
 const id = '123e4567-e89b-12d3-a456-426614174000'
 
@@ -303,4 +303,149 @@ test('restart starts only the exact stopped ID and verifies detached running sta
     category('identity_conflict')
   )
   assert.equal(wrongID.calls.length, 3)
+})
+
+test('suspend stops only the exact running ID with zero sessions and verifies stopped state', async () => {
+  const name = 'mission-suspend'
+  const st = { sandboxName: name, sandboxId: id }
+  const fixture = scripted([
+    listRow(name),
+    inspection(name),
+    listRow(name),
+    'stopped',
+    listRow(name, id, 'stopped'),
+    inspection(name, id, 'stopped'),
+    listRow(name, id, 'stopped')
+  ])
+
+  assert.deepEqual(await suspend(fixture.run, st), {
+    id,
+    name,
+    state: 'stopped',
+    sessions: 0,
+    detached: false
+  })
+  assert.deepEqual(fixture.calls[3].args, ['--no-input', 'stop', name])
+  assert.equal(fixture.remaining(), 0)
+})
+
+test('suspend rejects identity or session conflicts before native stop', async () => {
+  const name = 'mission-suspend-check'
+  const foreignId = '123e4567-e89b-12d3-a456-426614174001'
+  const wrongId = scripted([
+    listRow(name, foreignId),
+    inspection(name, foreignId),
+    listRow(name, foreignId)
+  ])
+  await assert.rejects(
+    suspend(wrongId.run, { sandboxName: name, sandboxId: id }),
+    category('identity_conflict')
+  )
+  assert.equal(wrongId.calls.length, 3)
+
+  const activeInfo = JSON.parse(inspection(name))
+  activeInfo.sessions = 1
+  const active = scripted([listRow(name), JSON.stringify(activeInfo), listRow(name)])
+  await assert.rejects(
+    suspend(active.run, { sandboxName: name, sandboxId: id }),
+    category('state_conflict')
+  )
+  assert.equal(active.calls.length, 3)
+})
+
+test('suspend leaves an already stopped exact sandbox unchanged', async () => {
+  const name = 'mission-suspend-idempotent'
+  const fixture = scripted([
+    listRow(name, id, 'stopped'),
+    inspection(name, id, 'stopped'),
+    listRow(name, id, 'stopped')
+  ])
+  assert.deepEqual(await suspend(fixture.run, { sandboxName: name, sandboxId: id }), {
+    id,
+    name,
+    state: 'stopped',
+    sessions: 0,
+    detached: false
+  })
+  assert.equal(fixture.calls.length, 3)
+})
+
+test('remove requires explicit valid files and exact stopped identity, then verifies absence', async (t) => {
+  const files = await nativeFile(t)
+  const name = 'mission-remove'
+  const st = { sandboxName: name, sandboxId: id }
+  const fixture = scripted([
+    listRow(name, id, 'stopped'),
+    inspection(name, id, 'stopped'),
+    listRow(name, id, 'stopped'),
+    'removed',
+    '[]'
+  ])
+
+  assert.equal(await remove(fixture.run, st, files), true)
+  assert.deepEqual(fixture.calls[3].args, [
+    '--no-input',
+    'env',
+    'rm',
+    '--force',
+    '--skip-host-commands',
+    '--name',
+    name,
+    ...files
+  ])
+  assert.deepEqual(fixture.calls[4].args, ['--no-input', 'ls', '--json'])
+  assert.equal(fixture.remaining(), 0)
+})
+
+test('remove rejects missing files, foreign IDs, running state, and active sessions before deletion', async (t) => {
+  const files = await nativeFile(t)
+  const name = 'mission-remove-check'
+
+  const missingFiles = scripted([])
+  await assert.rejects(remove(missingFiles.run, { sandboxName: name, sandboxId: id }, []), category('invalid_input'))
+  assert.equal(missingFiles.calls.length, 0)
+
+  const foreignId = '123e4567-e89b-12d3-a456-426614174001'
+  const foreign = scripted([
+    listRow(name, foreignId, 'stopped'),
+    inspection(name, foreignId, 'stopped'),
+    listRow(name, foreignId, 'stopped')
+  ])
+  await assert.rejects(
+    remove(foreign.run, { sandboxName: name, sandboxId: id }, files),
+    category('identity_conflict')
+  )
+  assert.equal(foreign.calls.length, 3)
+
+  for (const [state, sessions] of [['running', 0], ['stopped', 1]]) {
+    const detail = JSON.parse(inspection(name, id, state))
+    detail.sessions = sessions
+    const blocked = scripted([
+      listRow(name, id, state),
+      JSON.stringify(detail),
+      listRow(name, id, state)
+    ])
+    await assert.rejects(
+      remove(blocked.run, { sandboxName: name, sandboxId: id }, files),
+      category('state_conflict')
+    )
+    assert.equal(blocked.calls.length, 3)
+  }
+})
+
+test('remove reports uncertainty when exact name remains after native removal', async (t) => {
+  const files = await nativeFile(t)
+  const name = 'mission-remove-uncertain'
+  const fixture = scripted([
+    listRow(name, id, 'stopped'),
+    inspection(name, id, 'stopped'),
+    listRow(name, id, 'stopped'),
+    'removed',
+    listRow(name, id, 'stopped'),
+    inspection(name, id, 'stopped'),
+    listRow(name, id, 'stopped')
+  ])
+  await assert.rejects(remove(fixture.run, { sandboxName: name, sandboxId: id }, files), category('uncertain'))
+  assert.equal(fixture.calls[3].args[2], 'rm')
+  assert.equal(fixture.remaining(), 0)
 })

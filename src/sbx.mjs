@@ -395,3 +395,56 @@ export async function restart(runCommand, st, files) {
     fail('uncertain')
   }
 }
+
+export async function suspend(runCommand, st) {
+  if (st === null || typeof st !== 'object' || Array.isArray(st)) fail('invalid_input')
+  validName(st.sandboxName)
+  if (typeof st.sandboxId !== 'string' || !ID.test(st.sandboxId)) fail('invalid_input')
+
+  const before = await inspect(runCommand, st.sandboxName)
+  if (before === null) fail('not_found')
+  if (before.id !== st.sandboxId) fail('identity_conflict')
+  if (before.sessions !== 0) fail('state_conflict')
+  if (before.state === 'stopped') return before
+  if (before.state !== 'running') fail('state_conflict')
+
+  try {
+    await invoke(runCommand, ['--no-input', 'stop', st.sandboxName])
+    const after = await inspect(runCommand, st.sandboxName)
+    if (after === null || after.id !== st.sandboxId || after.state !== 'stopped' || after.sessions !== 0) {
+      fail('uncertain')
+    }
+    return after
+  } catch {
+    fail('uncertain')
+  }
+}
+
+export async function remove(runCommand, st, files) {
+  if (st === null || typeof st !== 'object' || Array.isArray(st)) fail('invalid_input')
+  validName(st.sandboxName)
+  if (typeof st.sandboxId !== 'string' || !ID.test(st.sandboxId)) fail('invalid_input')
+  const paths = await orderedFiles(files)
+
+  const before = await inspect(runCommand, st.sandboxName)
+  if (before === null) fail('not_found')
+  if (before.id !== st.sandboxId) fail('identity_conflict')
+  if (before.state !== 'stopped' || before.sessions !== 0) fail('state_conflict')
+
+  try {
+    await invoke(runCommand, [
+      '--no-input',
+      'env',
+      'rm',
+      '--force',
+      '--skip-host-commands',
+      '--name',
+      st.sandboxName,
+      ...paths
+    ])
+    if ((await inspect(runCommand, st.sandboxName)) !== null) fail('uncertain')
+    return true
+  } catch {
+    fail('uncertain')
+  }
+}
