@@ -10,6 +10,29 @@ A local Orca bot can request a workspace and pass the returned target to Orca’
 
 The permission applies to processes running under your local account. It covers the configuration, not a particular bot, repository or task. Use trusted Git origins and pin external dependencies. A file edit, reordered list or changed creation plan requires review. Interactive creation still asks for approval.
 
+For unattended reuse and resume, the worker recomputes the reference plan and compares it with the instance's saved approval before reconnecting or restarting. If the plan cannot be read or differs, the operation stops. Status, suspension and deletion remain available for inspection and cleanup.
+
+## Inspect and revoke without the panel
+
+Use the local socket to preview an ordered file list, check its current approval, or revoke it. An empty list selects the shell default.
+
+```bash
+configuration() {
+  curl -q --silent --show-error --fail-with-body --noproxy '*' \
+    --unix-socket "$HOME/.sbx-orca/recipe.sock" \
+    -H 'Content-Type: application/json' --data-binary @- \
+    http://localhost/v1/configurations
+}
+
+jq -nc --arg file "${SBX_FILE:?Set SBX_FILE}" '{action:"preview",files:[$file]}' | configuration
+jq -nc --arg file "$SBX_FILE" '{action:"check",files:[$file]}' | configuration
+jq -nc --arg file "$SBX_FILE" '{action:"revoke",files:[$file]}' | configuration
+```
+
+Preview and check return the native plan, approval hash and `approved` status. Revoke removes the approval for the ordered list, even if a file changed or disappeared. Repeating revoke returns `revoked: false`.
+
+Initial authorization requires the panel. Orca’s documented CLI request bridge addresses development plugins and does not provide a separate human approval boundary for an installed plugin. The local socket accepts no authorization action and exposes no approval token.
+
 ## Request a target
 
 Run these commands on the Mac that runs the plugin. The examples use Bash, curl and jq. Set `SBX_FILE` to an authorized file and use a distinct ID for each independent job.

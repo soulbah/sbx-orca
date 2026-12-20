@@ -156,6 +156,24 @@ function validateGit(git) {
   }
 }
 
+function validateFiles(files) {
+  if (!Array.isArray(files) || files.length > 31) throw bridgeError('invalid_request', 400)
+  const seen = new Set()
+  for (const file of files) {
+    if (
+      typeof file !== 'string' ||
+      !file ||
+      Buffer.byteLength(file, 'utf8') > MAX_PATH_BYTES ||
+      !isAbsolute(file) ||
+      /[\r\n\0]/u.test(file) ||
+      seen.has(file)
+    ) {
+      throw bridgeError('invalid_request', 400)
+    }
+    seen.add(file)
+  }
+}
+
 function validateBotInput(input) {
   const allowed = ['action', 'mode', 'instanceId', 'files', 'git', 'confirmSandboxId', 'workValidated']
   if (!isObject(input) || Object.getPrototypeOf(input) !== Object.prototype || !onlyKeys(input, allowed))
@@ -167,23 +185,7 @@ function validateBotInput(input) {
   ) {
     throw bridgeError('invalid_request', 400)
   }
-  if (Object.hasOwn(input, 'files')) {
-    if (!Array.isArray(input.files) || input.files.length > 31) throw bridgeError('invalid_request', 400)
-    const seen = new Set()
-    for (const file of input.files) {
-      if (
-        typeof file !== 'string' ||
-        !file ||
-        Buffer.byteLength(file, 'utf8') > MAX_PATH_BYTES ||
-        !isAbsolute(file) ||
-        /[\r\n\0]/u.test(file) ||
-        seen.has(file)
-      ) {
-        throw bridgeError('invalid_request', 400)
-      }
-      seen.add(file)
-    }
-  }
+  if (Object.hasOwn(input, 'files')) validateFiles(input.files)
   if (Object.hasOwn(input, 'git') && (input.mode !== 'workspace' || !validateGit(input.git)))
     throw bridgeError('invalid_request', 400)
 
@@ -324,7 +326,7 @@ function errorResponse(error, botRoute) {
 
 // A VM Recipe has no plugin.request. Orca keeps the status bar worker alive.
 // Only the local account can reach this socket. Never listen on TCP.
-export async function listen(dir, execute, bot) {
+export async function listen(dir, execute, bot, configurations) {
   const path = join(dir, 'recipe.sock')
   if (Buffer.byteLength(path) >= 104) throw Error('socket_path_too_long')
   const server = http.createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
@@ -334,8 +336,31 @@ export async function listen(dir, execute, bot) {
     res.on('close', () => {
       if (!res.writableFinished) controller.abort()
     })
-    const botRoute = typeof req.url === 'string' && req.url.startsWith('/v1/instances')
+    const botRoute =
+      typeof req.url === 'string' &&
+      (req.url.startsWith('/v1/instances') || req.url.startsWith('/v1/configurations'))
     try {
+      if (req.url === '/v1/configurations') {
+        if (
+          req.method !== 'POST' ||
+          req.headers.host !== 'localhost' ||
+          req.headers.origin ||
+          req.headers['content-type'] !== 'application/json'
+        )
+          throw bridgeError('invalid_request', 400)
+        const input = parseJson(await readBody(req))
+        if (
+          !isObject(input) ||
+          !onlyKeys(input, ['action', 'files']) ||
+          !['preview', 'check', 'revoke'].includes(input.action) ||
+          !Array.isArray(input.files)
+        )
+          throw bridgeError('invalid_request', 400)
+        validateFiles(input.files)
+        if (typeof configurations !== 'function') throw bridgeError('bot_unavailable', 503)
+        res.end(jsonResponse(await configurations(input)))
+        return
+      }
       if (botRoute) {
         const input = await decodeBot(req)
         if (typeof bot !== 'function') throw bridgeError('bot_unavailable', 503)

@@ -1,5 +1,6 @@
 import { hash, profile } from './host.mjs'
 import { validId } from './bridge.mjs'
+import { fingerprint } from './approval.mjs'
 
 const requireMatch = (ok) => {
   if (!ok) throw Error('identity_conflict')
@@ -25,8 +26,8 @@ export function sandboxLabel(instanceId, git) {
 }
 
 export class Engine {
-  constructor({ store, run, dir, sbx, workspace, transport, review }) {
-    Object.assign(this, { store, run, dir, sbx, workspace, transport, review })
+  constructor({ store, run, dir, sbx, workspace, transport, review, planFingerprint = fingerprint }) {
+    Object.assign(this, { store, run, dir, sbx, workspace, transport, review, planFingerprint })
   }
 
   async execute(request, defaults, signal) {
@@ -71,7 +72,7 @@ export class Engine {
       throw Error('retired_instance')
     }
     if (bot && !previous && !request.permitted?.(paths)) throw Error('approval_required')
-    const { files, profileHash } = await profile(dir, paths)
+    const { files, profileHash } = await profile(dir, paths, Boolean(previous))
     if (
       bot &&
       ['ensure', 'resume'].includes(action) &&
@@ -99,7 +100,8 @@ export class Engine {
       if (Boolean(previous) !== Boolean(st)) throw Error('state_changed')
       const fresh = !st
       const checkProfile = async () => {
-        if ((await profile(dir, paths)).profileHash !== profileHash) throw Error('configuration_changed')
+        if ((await profile(dir, paths, Boolean(previous))).profileHash !== profileHash)
+          throw Error('configuration_changed')
       }
       await checkProfile()
       if (fresh) {
@@ -136,6 +138,16 @@ export class Engine {
         )
           throw Error('recovery_required')
         if (paired) requireMatch(st.environmentId && st.workspaceSelector)
+      }
+      if (!fresh && bot && ['ensure', 'resume'].includes(action)) {
+        const current = await this.planFingerprint(run, sbx, dir, paths, true)
+        if (
+          current.profileHash !== st.profileHash ||
+          current.approvalHash !== st.approvalHash ||
+          !request.permitted?.(paths, current.profileHash, current.approvalHash)
+        )
+          throw Error('approval_required')
+        await checkProfile()
       }
       const inspect = async () => {
         const info = await sbx.inspect(run, sandboxName)

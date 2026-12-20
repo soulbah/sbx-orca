@@ -62,11 +62,11 @@ function approvalDigest(profileHash, plan) {
   return hash(JSON.stringify(['sbx-approval-v1', profileHash, plan]))
 }
 
-export async function fingerprint(run, sbx, dir, paths) {
+export async function fingerprint(run, sbx, dir, paths, readOnly = false) {
   if (sbx === null || typeof sbx !== 'object' || typeof sbx.plan !== 'function') {
     throw Error('plan_unavailable')
   }
-  const current = await profile(dir, paths)
+  const current = await profile(dir, paths, readOnly)
   if (
     current === null ||
     typeof current !== 'object' ||
@@ -80,7 +80,7 @@ export async function fingerprint(run, sbx, dir, paths) {
   const referenceName = `plan-preview-${current.profileHash.slice(0, 8)}`
   const plan = await sbx.plan(run, referenceName, current.files)
   const canonicalPlan = normalizedPlan(plan, referenceName)
-  const fresh = await profile(dir, paths)
+  const fresh = await profile(dir, paths, readOnly)
   if (fresh.profileHash !== current.profileHash) throw Error('configuration_changed')
 
   return {
@@ -107,4 +107,13 @@ export function matches(plan, sandboxName, profileHash, approvalHash) {
   } catch {
     return false
   }
+}
+
+export function permits(approvals, paths, digest, grant) {
+  return approvals.some(
+    (a) =>
+      JSON.stringify(a.files) === JSON.stringify(paths) &&
+      (!digest || a.profileHash === digest) &&
+      (!grant || grant === a.approvalHash)
+  )
 }

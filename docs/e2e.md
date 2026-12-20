@@ -28,3 +28,15 @@ Use a disposable repository reachable over HTTPS and a full commit ID. Choose **
 Before authorization, verify that a bot receives `approval_required`. Authorize two different configurations, then have a local bot [request both targets and start workers](automation.md) without interaction. Check actual worker output, working directory and Git HEAD. Suspend and resume both instances. Compare the sandbox IDs, selectors and contents of a test file before and after restart. Confirm that changing the ordered files or plan requires renewed authorization. Follow [recovery and cleanup](retention.md): stop new work, back up needed files outside the sandbox, verify exact IDs, and check resulting state after suspend, resume, or deletion.
 
 Record observed Orca and SBX versions and outcomes for each step. Do not claim catalog readiness from source checks or a folder install alone.
+
+## Verify running instances after a Desktop restart
+
+On macOS, use two idle, running instances with existing panel authorizations. Pass the Mission ID first and the automated Workspace ID second.
+
+```bash
+node tests/live/recovery.mjs audit-17 review-42
+```
+
+The probe runs the local Engine against the installed plugin’s records. It reads the active grants from Orca’s local storage and checks the native SBX plan, sandbox identity, project root, Git commit where applicable, and remote registration. It verifies that each record stays unchanged across `ensure` and `resume`. Four matches indicate success.
+
+The probe substitutes read-only identity checks for connection changes and blocks writes. It does not exercise restart of a stopped sandbox or install the local source. The storage layout is specific to Orca 1.4.315.
