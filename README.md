@@ -37,3 +37,5 @@ The trusted worker runs on your Mac with your account's permissions and invokes 
 - [Automation](docs/automation.md) and [connection diagnostics](docs/transport.md)
 - [Compatibility](docs/release-notes.md) and [release verification](docs/e2e.md)
 - [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
+
+If you find this plugin useful, consider giving it a ⭐ on [GitHub](https://github.com/soulbah/sbx-orca).
