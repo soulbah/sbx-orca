@@ -18,6 +18,12 @@ export function deactivate() {
 }
 
 export default function activate(orca) {
+  if (process.platform === 'win32') {
+    const snapshot = () => ({ files: [], instances: [], jobs: [], approvals: [], error: 'unsupported_platform' })
+    orca.panels.handle('snapshot', snapshot)
+    orca.panels.handle('action', snapshot)
+    return
+  }
   return startWorker(orca, join(homedir(), '.sbx-orca'), run)
 }
 

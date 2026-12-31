@@ -21,6 +21,11 @@ const review = {
 const configFiles = ['/home/demo/sbx/workload.yaml']
 
 export default defineCheck({
+  'unsupported-platform': {
+    requests: {
+      snapshot: () => ({ files: [], approvals: [], jobs: [], instances: [], error: 'unsupported_platform' })
+    }
+  },
   mission: {
     requests: { snapshot: () => ({ files: [], approvals: [], jobs: [], instances: [] }) }
   },

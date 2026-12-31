@@ -545,6 +545,14 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
 
 export default function Panel() {
   const snapshot = read(snapshotAtom)
+  if (snapshot?.error === 'unsupported_platform') {
+    return (
+      <Callout tone="warning" title="Docker Sandbox Workspaces requires macOS">
+        On Windows, create a sandbox with sbx and connect to it from Orca's SSH settings.
+      </Callout>
+    )
+  }
+
   const instanceId = read(instanceIdAtom)
   const filesDraft = read(filesDraftAtom)
   const busy = read(busyAtom)
