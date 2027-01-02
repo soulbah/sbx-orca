@@ -40,3 +40,9 @@ node tests/live/recovery.mjs audit-17 review-42
 The probe runs the local Engine against the installed plugin’s records. It reads the active grants from Orca’s local storage and checks the native SBX plan, sandbox identity, project root, Git commit where applicable, and remote registration. It verifies that each record stays unchanged across `ensure` and `resume`. Four matches indicate success.
 
 The probe substitutes read-only identity checks for connection changes and blocks writes. It does not exercise restart of a stopped sandbox or install the local source. The storage layout is specific to Orca 1.4.315.
+
+## Cloud development
+
+Run `node --test tests/native/cloud*.test.mjs tests/native/workspace.test.mjs` for focused offline checks, then `make verify` for the worker and Orca panel. The fixtures simulate provider responses and Orca pairing. The tests use real temporary state, local TCP sockets and a Git repository restricted to file transport. They require no Docker login.
+
+The installed worker has no live account adapter. Follow the [Cloud beta protocol](cloud-beta.md) before enabling provisioning or inviting testers.

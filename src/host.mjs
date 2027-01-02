@@ -51,7 +51,15 @@ export async function run(tool, args, { input = '', timeout = 120000 } = {}) {
         maxBuffer: 1048576,
         encoding: 'utf8'
       },
-      (error, out) => (error ? reject(Error(tool + '_failed')) : resolve(out))
+      (error, out, stderr) => {
+        if (!error) return resolve(out)
+        if (
+          tool === 'sbx' &&
+          args[0] === '--cloud' &&
+          stderr.includes('Cloud sandboxes require a Docker Agentic Platform subscription')
+        ) return reject(Error('cloud_access_required'))
+        reject(Error(tool + '_failed'))
+      }
     )
     child.stdin.on('error', () => {})
     child.stdin.end(input)
@@ -84,12 +92,24 @@ async function pin(path) {
 
 // Keep the kit path stable across catalog updates when its contents match.
 // SBX stores paths in the environment, so an install hash is not a suitable path.
-export async function profile(dir, paths, readOnly = false) {
+export function cloudProfile(dir, paths, readOnly = false) {
+  return profile(dir, paths, readOnly, true)
+}
+
+export async function profile(dir, paths, readOnly = false, cloud = false) {
   dir = await realpath(dir)
   if (!Array.isArray(paths) || paths.length > 31 || new Set(paths).size !== paths.length)
     throw Error('invalid_files')
   const hashes = await Promise.all(paths.map(pin))
   const kit = await Promise.all(kitNames.map((name) => readFile(join(root, name))))
+  // Keep the installed local kit byte-for-byte stable across plugin updates.
+  if (cloud) {
+    const index = kitNames.indexOf('orca-server-start')
+    const script = kit[index].toString('utf8')
+    const parts = script.split('--bind 0.0.0.0')
+    if (parts.length !== 2) throw Error('unsupported_kit')
+    kit[index] = Buffer.from(parts.join('--bind 127.0.0.1'))
+  }
   const kitHash = hash(kit.map(hash).join(''))
   const assets = await privateDir(join(dir, kitHash), readOnly)
   const target = await privateDir(join(assets, 'orca-server'), readOnly)

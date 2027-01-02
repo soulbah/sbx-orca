@@ -5,7 +5,7 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/
 const HASH = /^[a-f0-9]{64}$/
 const NORMALIZED_NAME = '<SBX_NAME>'
 
-function identityLines(plan, expectedName) {
+export function identityLines(plan, expectedName) {
   if (
     typeof plan !== 'string' ||
     plan.length === 0 ||

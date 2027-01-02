@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { identityLines } from './approval.mjs'
 
 const MAX_FILE = 1 << 20
 const MAX_OUTPUT = 1 << 20
@@ -11,6 +12,7 @@ const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 const CATEGORIES = new Set([
   'approval_required',
   'command_failed',
+  'cloud_access_required',
   'host_commands',
   'identity_conflict',
   'invalid_input',
@@ -447,4 +449,14 @@ export async function remove(runCommand, st, files) {
   } catch {
     fail('uncertain')
   }
+}
+
+export async function cloudPlan(runCommand, name, files) {
+  validName(name)
+  const paths = await orderedFiles(files)
+  const output = await invoke(runCommand, [
+    '--cloud', '--no-input', 'env', 'plan', '--skip-host-commands', '--name', name, ...paths
+  ])
+  identityLines(output, name)
+  return output
 }

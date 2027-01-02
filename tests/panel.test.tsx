@@ -330,3 +330,107 @@ test('suspends and resumes Missions, keeps Recipe resume in Orca, and gates dele
   assert.deepEqual(view.refusals, [])
   await view.unmount()
 })
+
+test('checks a cloud draft without saving and clears results on edits', async () => {
+  const calls: unknown[] = []
+  const host = mockHost({
+    requests: {
+      snapshot: () => blankSnapshot(),
+      checkCloudPlan: (input: unknown) => {
+        calls.push(input)
+        return calls.length === 1 ? 'cloud_access_required' : 'planned'
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.settled()
+  await view.press({ text: 'Docker Cloud' })
+  await view.press({ text: 'Check Docker Cloud plan' })
+  assert.ok(view.find({ text: /Docker Agentic Platform subscription/ }))
+  await view.type({ label: 'Ordered SBX file paths' }, '/tmp/example.yaml', { replace: true })
+  assert.ok(!view.find({ text: /Docker Agentic Platform subscription/ }))
+  await view.press({ text: 'Check Docker Cloud plan' })
+  assert.ok(view.find({ text: /SBX returned a cloud plan/ }))
+  assert.deepEqual(calls, [{ files: [] }, { files: ['/tmp/example.yaml'] }])
+  await view.press({ text: 'Refresh' })
+  assert.ok(!view.find({ text: /SBX returned a cloud plan/ }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('cloud beta defaults to local and cannot dispatch when disabled', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: { snapshot: () => blankSnapshot() } }) })
+  await view.settled()
+  assert.ok(view.find({ text: 'Create / reuse' }))
+  await view.press({ text: 'Docker Cloud' })
+  assert.ok(view.find({ label: 'Preview only' }))
+  await view.type({ label: 'Cloud instance ID' }, 'check-1', { replace: true })
+  assert.equal(view.find({ text: 'Review or reconnect' })?.disabled, true)
+  assert.ok(!view.find({ text: 'Create / reuse' }))
+  await view.press({ text: 'Local' })
+  assert.ok(view.find({ text: 'Create / reuse' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('cloud workspace submits exact settings and explicitly accepts charges', async () => {
+  const calls: unknown[] = []
+  const current = { ...blankSnapshot(), cloudEnabled: true, cloudInstances: [] }
+  const host = mockHost({
+    requests: {
+      snapshot: () => current,
+      action: (input: ActionRequest) => {
+        calls.push(input)
+        if (input.action !== 'ensure') return current
+        return { ...current, jobs: [{
+          instanceId: 'ws-1', owner: 'recipe', cloud: true, phase: 'approval',
+          plan: 'Cloud charges may apply.', token: 'test-token'
+        }] }
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.settled()
+  await view.press({ text: 'Docker Cloud' })
+  await view.press({ text: 'Git workspace' })
+  await view.type({ label: 'Cloud instance ID' }, 'ws-1', { replace: true })
+  const url = 'https://example.org/demo.git'
+  const commit = 'a'.repeat(40)
+  await view.type({ label: 'HTTPS origin' }, url, { replace: true })
+  assert.equal(view.find({ text: 'Review or reconnect' })?.disabled, true)
+  await view.type({ label: 'Full commit ID' }, commit, { replace: true })
+  await view.press({ text: 'medium' })
+  await view.press({ text: '1h' })
+  await view.press({ text: 'Review or reconnect' })
+  assert.deepEqual(calls[0], {
+    action: 'ensure', owner: 'recipe', cloud: true, files: [], instanceId: 'ws-1',
+    size: 'medium', ttl: '1h', hints: { url, commit }
+  })
+  await view.press({ text: 'Accept possible charges and continue' })
+  assert.deepEqual(calls[1], { action: 'approve', token: 'test-token', instanceId: 'ws-1', acceptCharges: true })
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('expired cloud records never display ready or expose lifecycle controls', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: {
+    snapshot: () => ({
+      ...blankSnapshot(['/tmp/local.yaml']), cloudEnabled: true,
+      cloudInstances: [{
+        instanceId: 'earlier', owner: 'mission', phase: 'ready', cloudState: 'expired',
+        sandboxName: 'mission-old', sandboxId: 'sbx_old'
+      }]
+    })
+  } }) })
+  await view.settled()
+  await view.press({ text: 'Docker Cloud' })
+  assert.ok(view.find({ label: 'Manual review required' }))
+  assert.ok(!view.find({ text: 'Ready' }))
+  assert.ok(!view.find({ text: 'Reconnect cloud instance' }))
+  assert.ok(!view.find({ text: 'Suspend instance earlier' }))
+  assert.ok(view.find({ label: 'Shell default' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

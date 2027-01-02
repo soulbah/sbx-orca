@@ -181,3 +181,54 @@ test('panel grants bind bot requests to reviewed bytes and can be revoked', asyn
   assert.equal((await config('check')).approved, false)
   assert.equal(creates, 1)
 })
+
+test('cloud checks use draft files and never change local state or return raw output', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'sbx-cloud-')))
+  t.after(async () => {
+    deactivate()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const file = join(dir, 'workload.yaml')
+  await writeFile(file, 'agent: shell\n', { mode: 0o600 })
+  const handlers = {}
+  const calls = []
+  let mode = 'ok'
+  await startWorker({
+    panels: { handle(key, fn) { handlers[key] = fn }, post() {} },
+    storage: { async get() { return [] } },
+    host: { async call() {} }
+  }, dir, async (tool, args) => {
+    calls.push([tool, ...args])
+    const name = args[6]
+    if (mode === 'error') throw Error('private diagnostic')
+    if (mode === 'access') throw Error('cloud_access_required')
+    if (mode === 'partial') return 'ENVIRONMENT\n  Name:  ' + name
+    if (mode === 'changed') await writeFile(file, 'agent: changed\n')
+    return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\nprivate output\n`
+  })
+  const before = await handlers.snapshot()
+  const check = (files = [file]) => handlers.checkCloudPlan({ files })
+  assert.equal(await check([file, file]), 'invalid_files')
+  assert.equal(await check(['x'.repeat(4097)]), 'invalid_files')
+  assert.equal(calls.length, 0)
+  const pending = check()
+  assert.equal(await check(), 'busy')
+  assert.equal(await pending, 'planned')
+  assert.deepEqual(calls[0].slice(0, 7), [
+    'sbx', '--cloud', '--no-input', 'env', 'plan', '--skip-host-commands', '--name'
+  ])
+  assert.match(calls[0][7], /^mission-check-[a-f0-9]{8}$/)
+  assert.equal(calls[0][8], file)
+  assert.match(calls[0][9], /\/server\.yaml$/)
+  assert.equal(await check([]), 'planned')
+  assert.match(calls[1][8], /\/shell\.yaml$/)
+  for (const [scenario, expected] of [
+    ['access', 'cloud_access_required'], ['error', 'unavailable'],
+    ['partial', 'unavailable'], ['changed', 'changed']
+  ]) {
+    mode = scenario
+    assert.equal(await check(), expected)
+  }
+  assert.equal(calls.length, 6)
+  assert.deepEqual(await handlers.snapshot(), before)
+})

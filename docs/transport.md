@@ -39,3 +39,9 @@ A missing environment or conflicting identity blocks reconnection. Keep the save
 Check that the plugin is enabled and its sidebar opens. The Recipe uses a private Unix socket under `~/.sbx-orca`. Run Orca and the Recipe as the same user. Separate Orca profiles sharing this home directory can conflict with the active worker.
 
 Do not share pairing codes, environment secrets, private repository URLs, or unredacted command output when reporting a failure.
+
+## Cloud Mission and Git Workspace prototype (offline tests only)
+
+The cloud kit binds Orca Server to guest loopback. A worker-owned listener binds a random host loopback port on first pairing and reuses the saved port on reconnect. Each client that sends data needs a verified running sandbox ID and a private OpenSSH channel through the preconfigured `sbx_cloud` alias. The prototype does not install SSH configuration, accept unknown host keys or publish a cloud endpoint. It requires the alias to support SSH direct TCP forwarding to guest `127.0.0.1:39817`.
+
+Run `node --test tests/native/cloud-transport.test.mjs` to exercise local sockets, simulated channels and Orca responses. This does not verify Docker's SSH forwarding support, host authentication, session accounting or cloud kit delivery. The worker accepts a simulated backend in tests. No live backend is enabled.

@@ -20,6 +20,8 @@ import {
 } from 'orca'
 
 type Snapshot = {
+  cloudEnabled?: boolean
+  cloudInstances?: Snapshot['instances']
   files: string[]
   approvals: {
     files: string[]
@@ -34,6 +36,7 @@ type Snapshot = {
     instanceId: string
     owner: string
     phase: string
+    cloudState?: string
     sandboxName: string
     sandboxId?: string
     environmentId?: string
@@ -43,6 +46,7 @@ type Snapshot = {
     automated?: boolean
   }[]
   jobs: {
+    cloud?: boolean
     instanceId: string
     owner: string
     phase: 'planning' | 'approval' | 'running' | 'ready' | 'failed'
@@ -53,10 +57,13 @@ type Snapshot = {
   error?: string
 }
 type ActionRequest =
+  | { action: 'cloudAudit' }
+  | { action: 'reconnect'; cloud: true; instanceId: string }
+  | { action: 'ensure'; cloud: true; files: string[]; owner: string; instanceId: string; size: string; ttl: string; hints?: { url: string; commit: string } }
   | { action: 'configure'; files: string[] }
-  | { action: 'ensure' | 'resume' | 'status' | 'suspend'; instanceId: string }
-  | { action: 'delete'; instanceId: string; confirmSandboxId: string; workValidated: true }
-  | { action: 'approve' | 'cancel'; instanceId: string; token: string }
+  | { action: 'ensure' | 'resume' | 'status' | 'suspend'; cloud?: boolean; instanceId: string }
+  | { action: 'delete'; cloud?: boolean; instanceId: string; confirmSandboxId: string; workValidated: true }
+  | { action: 'approve' | 'cancel'; acceptCharges?: true; instanceId: string; token: string }
   | { action: 'preview' }
   | { action: 'authorize'; token: string }
   | { action: 'revoke'; approvalHash: string }
@@ -64,6 +71,7 @@ type Instance = Snapshot['instances'][number]
 type Job = Snapshot['jobs'][number]
 type DeleteConfirmation = { sandboxId: string; workValidated: boolean }
 type WorkerBridge = {
+  request(name: 'checkCloudPlan', input: { files: string[] }): Promise<unknown>
   request(name: 'snapshot', input: Record<string, never>): Promise<Snapshot>
   request(name: 'action', input: ActionRequest): Promise<Snapshot>
   on(event: 'changed', handler: (snapshot: Snapshot) => void): { dispose(): void }
@@ -74,6 +82,15 @@ const worker = plugin as unknown as WorkerBridge
 const snapshotAtom = atom<Snapshot | null>(null)
 const instanceIdAtom = atom('instance-id', '', { persist: 'plugin' })
 const filesDraftAtom = atom('')
+const cloudModeAtom = atom(false)
+const cloudFilesAtom = atom('')
+const cloudIdAtom = atom('')
+const gitModeAtom = atom(false)
+const originAtom = atom('')
+const commitAtom = atom('')
+const sizeAtom = atom('small')
+const ttlAtom = atom('30m')
+const cloudCheckAtom = atom<string | null>(null)
 const busyAtom = atom<string | null>('loading')
 const requestErrorAtom = atom<string | null>(null)
 const deleteConfirmationsAtom = atom<Record<string, DeleteConfirmation>>({})
@@ -115,6 +132,7 @@ function isInstance(value: unknown): value is Instance {
     typeof value.sandboxName === 'string' &&
     value.sandboxName.length > 0 &&
     value.sandboxName.length <= 256 &&
+    hasOptionalString(value, 'cloudState', 32) &&
     hasOptionalString(value, 'sandboxId', 1024) &&
     hasOptionalString(value, 'environmentId', 1024) &&
     hasOptionalString(value, 'workspaceSelector', 1024) &&
@@ -163,6 +181,7 @@ function isJob(value: unknown): value is Job {
     value.owner.length <= 64 &&
     typeof value.phase === 'string' &&
     phases.includes(value.phase) &&
+    (value.cloud === undefined || typeof value.cloud === 'boolean') &&
     hasOptionalString(value, 'plan', 1_000_000) &&
     hasOptionalString(value, 'token', 4096) &&
     hasOptionalString(value, 'error')
@@ -184,6 +203,8 @@ function isSnapshot(value: unknown): value is Snapshot {
         value.preview.token.length > 0 &&
         value.preview.token.length <= 4096)) &&
     isInstanceList(value.instances) &&
+    (value.cloudEnabled === undefined || typeof value.cloudEnabled === 'boolean') &&
+    (value.cloudInstances === undefined || isInstanceList(value.cloudInstances)) &&
     Array.isArray(value.jobs) &&
     value.jobs.length <= 256 &&
     value.jobs.every(isJob) &&
@@ -197,7 +218,10 @@ function receiveSnapshot(value: unknown, syncFiles = false): boolean {
     return false
   }
   set(snapshotAtom, value)
-  if (syncFiles) set(filesDraftAtom, value.files.join('\n'))
+  if (syncFiles) {
+    set(cloudCheckAtom, null)
+    set(filesDraftAtom, value.files.join('\n'))
+  }
   set(requestErrorAtom, null)
   return true
 }
@@ -239,6 +263,26 @@ async function refresh(): Promise<void> {
   }
 }
 
+async function checkCloudPlan(files: string[]): Promise<void> {
+  if (read(busyAtom) !== null) return
+  set(busyAtom, 'cloud')
+  set(cloudCheckAtom, null)
+  try {
+    const result = await worker.request('checkCloudPlan', { files })
+    if (result === 'planned') set(cloudCheckAtom, 'SBX returned a cloud plan. Creation and connection are untested.')
+    else if (result === 'cloud_access_required')
+      set(cloudCheckAtom, 'Check your Docker Agentic Platform subscription and sign in with sbx login using your Docker account.')
+    else if (result === 'invalid_files') set(cloudCheckAtom, 'Check the number, length and order of SBX paths.')
+    else if (result === 'busy') set(cloudCheckAtom, 'Wait for the current operation to finish and try again.')
+    else if (result === 'changed') set(cloudCheckAtom, 'The files changed during the check. Try again.')
+    else set(cloudCheckAtom, 'No cloud plan confirmed. Check Docker sign-in, SBX version and files for local mounts or port bindings.')
+  } catch {
+    set(cloudCheckAtom, 'Cloud check unavailable. Try again.')
+  } finally {
+    set(busyAtom, null)
+  }
+}
+
 async function runAction(action: ActionRequest): Promise<void> {
   if (read(busyAtom) !== null) return
   set(busyAtom, action.action)
@@ -249,7 +293,7 @@ async function runAction(action: ActionRequest): Promise<void> {
     if (
       received &&
       action.action === 'delete' &&
-      !next.instances.some((instance) => instance.instanceId === action.instanceId)
+      (action.cloud || !next.instances.some((instance) => instance.instanceId === action.instanceId))
     ) {
       const confirmations = { ...read(deleteConfirmationsAtom) }
       delete confirmations[action.instanceId]
@@ -313,6 +357,9 @@ function updateDeleteConfirmation(instanceId: string, update: Partial<DeleteConf
 
 function showBusyLabel(busy: string): string {
   if (busy === 'loading' || busy === 'refresh') return 'Refreshing sandbox state'
+  if (busy === 'cloudAudit') return 'Checking cloud inventory'
+  if (busy === 'reconnect') return 'Reconnecting cloud instance'
+  if (busy === 'cloud') return 'Checking the Docker Cloud plan'
   if (busy === 'configure') return 'Saving SBX file order'
   if (busy === 'ensure') return 'Creating or reusing sandbox'
   if (busy === 'resume') return 'Resuming sandbox'
@@ -327,12 +374,21 @@ function showBusyLabel(busy: string): string {
   return 'Working'
 }
 
-function renderInstance(instance: Instance, index: number, actionsDisabled: boolean) {
+function renderInstance(instance: Instance, index: number, actionsDisabled: boolean, cloud = false) {
+  const target = cloud ? { cloud: true } : {}
+  const observed = instance.cloudState
+  const blocked = cloud && (
+    ['missing', 'expired', 'orphan', 'conflict', 'starting', 'stopping', 'deleting'].includes(observed ?? '') ||
+    !['ready', 'deleted', 'suspended'].includes(instance.phase) ||
+    (observed === 'running' && instance.phase === 'suspended')
+  )
+  const displayPhase = cloud ? observed ?? (instance.phase === 'ready' ? 'recorded' : instance.phase) : instance.phase
+  const stopped = cloud && observed === 'stopped'
   const confirmation = read(deleteConfirmationsAtom)[instance.instanceId] ?? {
     sandboxId: '',
     workValidated: false
   }
-  const suspended = instance.phase === 'suspended'
+  const suspended = instance.phase === 'suspended' || stopped
   const canDelete =
     suspended &&
     typeof instance.sandboxId === 'string' &&
@@ -344,7 +400,7 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
     <Card key={`${instance.owner}:${instance.instanceId}:${index}`} title={instance.sandboxName}>
       <Stack gap="xs">
         <Row gap="xs" wrap>
-          <Badge tone={phaseTone(instance.phase)}>{phaseLabel(instance.phase)}</Badge>
+          <Badge tone={phaseTone(displayPhase)}>{phaseLabel(displayPhase)}</Badge>
           <Badge>{ownerLabel(instance.owner)}</Badge>
         </Row>
         <Text size="xs">Instance ID: {instance.instanceId}</Text>
@@ -364,28 +420,48 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
         ) : (
           <Text muted size="xs">No host SBX files.</Text>
         )}
-        {instance.phase === 'ready' ? (
-          <Button
-            variant="outline"
-            disabled={actionsDisabled}
-            onPress={() => void runAction({ action: 'suspend', instanceId: instance.instanceId })}
-          >
-            Suspend instance {instance.instanceId}
+        {cloud && displayPhase === 'recorded' ? (
+          <Text muted size="xs">Check cloud inventory or reconnect to verify the saved instance.</Text>
+        ) : null}
+        {blocked ? (
+          <Callout tone="warning" title="Manual review required">
+            Check the exact ID and billing in Docker. The plugin keeps this record and will not adopt a replacement.
+          </Callout>
+        ) : null}
+        {cloud && !blocked && !stopped && instance.phase === 'ready' ? (
+          <Button disabled={actionsDisabled} onPress={() =>
+            void runAction({ action: 'reconnect', cloud: true, instanceId: instance.instanceId })}>
+            Reconnect cloud instance
           </Button>
         ) : null}
-        {suspended && (instance.owner === 'mission' || instance.automated) ? (
+        {cloud && !blocked && instance.phase !== 'deleted' ? (
+          <Button variant="outline" disabled={actionsDisabled}
+            onPress={() => void runAction({ action: 'status', instanceId: instance.instanceId, cloud: true })}>
+            Inspect cloud instance
+          </Button>
+        ) : null}
+        {instance.phase === 'ready' && !blocked ? (
           <Button
             variant="outline"
             disabled={actionsDisabled}
-            onPress={() => void runAction({ action: 'resume', instanceId: instance.instanceId })}
+            onPress={() => void runAction({ ...target, action: 'suspend', instanceId: instance.instanceId })}
+          >
+            {stopped ? 'Confirm stopped instance' : 'Suspend instance'} {instance.instanceId}
+          </Button>
+        ) : null}
+        {suspended && !blocked && (cloud || instance.owner === 'mission' || instance.automated) ? (
+          <Button
+            variant="outline"
+            disabled={actionsDisabled}
+            onPress={() => void runAction({ ...target, action: 'resume', instanceId: instance.instanceId })}
           >
             Resume {instance.owner === 'mission' ? 'mission' : 'workspace'} {instance.instanceId}
           </Button>
         ) : null}
-        {suspended && instance.owner === 'recipe' && !instance.automated ? (
+        {suspended && !cloud && instance.owner === 'recipe' && !instance.automated ? (
           <Text muted size="xs">Resume this workspace in Orca Recipe controls.</Text>
         ) : null}
-        {suspended ? (
+        {instance.phase === 'suspended' && !blocked ? (
           <Stack gap="xs">
             <Callout tone="danger" title="Confirm deletion">
               Deleting this suspended sandbox can permanently erase files and scoped secrets. Save and validate work first.
@@ -423,7 +499,7 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
                   disabled={actionsDisabled || !canDelete}
                   onPress={() =>
                     void runAction({
-                      action: 'delete',
+                      ...target, action: 'delete',
                       instanceId: instance.instanceId,
                       confirmSandboxId: confirmation.sandboxId,
                       workValidated: true
@@ -447,6 +523,16 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
 
 function guidance(code?: string) {
   switch (code) {
+    case 'cloud_access_required':
+      return 'Check your Docker Agentic Platform subscription and sign in with sbx login.'
+    case 'cloud_expired':
+      return 'The cloud sandbox expired. Check its ID and retained data in Docker.'
+    case 'inventory_unavailable':
+      return 'Cloud inventory is incomplete. Check your account and retry.'
+    case 'cloud_disabled':
+      return 'Cloud creation is disabled in this build.'
+    case 'billing_consent_required':
+      return 'Review the Cloud charges before continuing.'
     case 'stopped':
       return 'This Mission is stopped. Choose Resume to start it.'
     case 'invalid_id':
@@ -488,7 +574,7 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
   return (
     <Card
       key={`${job.owner}:${job.instanceId}:${index}`}
-      title={`${ownerLabel(job.owner)} · ${job.instanceId}`}
+      title={`${job.cloud ? 'Cloud · ' : ''}${ownerLabel(job.owner)} · ${job.instanceId}`}
     >
       <Stack gap="sm">
         <Row gap="xs" align="center" wrap>
@@ -512,9 +598,9 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
               <Row gap="xs" wrap>
                 <Button
                   disabled={actionsDisabled}
-                  onPress={() => void runAction({ action: 'approve', instanceId: job.instanceId, token })}
+                  onPress={() => void runAction({ action: 'approve', instanceId: job.instanceId, token, ...(job.cloud ? { acceptCharges: true as const } : {}) })}
                 >
-                  Approve {ownerLabel(job.owner)} and create
+                  {job.cloud ? 'Accept possible charges and continue' : `Approve ${ownerLabel(job.owner)} and create`}
                 </Button>
                 <Button
                   variant="ghost"
@@ -543,6 +629,70 @@ function renderJob(job: Job, index: number, actionsDisabled: boolean) {
   )
 }
 
+function cloudPanel(snapshot: Snapshot, disabled: boolean) {
+  const draft = parseFiles(read(cloudFilesAtom))
+  const git = read(gitModeAtom)
+  const id = read(cloudIdAtom).trim()
+  const url = read(originAtom)
+  const commit = read(commitAtom)
+  const size = read(sizeAtom)
+  const ttl = read(ttlAtom)
+  const valid = !draft.error && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id) &&
+    (!git || (/^https:\/\/[^@?#\s]+$/.test(url) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)))
+  const locked = disabled || !snapshot.cloudEnabled
+  return (
+    <Stack gap="sm">
+      <Card title="Docker Cloud · Experimental" description="New instances use the cloud files below. Local approvals do not apply.">
+        <Stack gap="sm">
+          {!snapshot.cloudEnabled ? (
+            <Callout tone="warning" title="Preview only">
+              Creation is disabled in this build. You can check the SBX files below with Docker Cloud.
+            </Callout>
+          ) : null}
+          <Row gap="xs" wrap>
+            <Button disabled={!git || disabled} onPress={() => set(gitModeAtom, false)}>Mission</Button>
+            <Button disabled={git || disabled} onPress={() => set(gitModeAtom, true)}>Git workspace</Button>
+          </Row>
+          <Input label="Cloud instance ID" value={read(cloudIdAtom)} maxLength={128}
+            disabled={disabled} onChange={(v) => set(cloudIdAtom, v)} />
+          {git ? (
+            <Stack gap="xs">
+              <Input label="HTTPS origin" value={url} maxLength={4096} disabled={disabled}
+                onChange={(v) => set(originAtom, v)} />
+              <Input label="Full commit ID" value={commit} maxLength={64} disabled={disabled}
+                onChange={(v) => set(commitAtom, v)} />
+              <Text muted size="xs">Use a credential-free URL and the full lowercase commit hash.</Text>
+            </Stack>
+          ) : null}
+          <Text size="xs">Size for new instances: {size}</Text>
+          <Row gap="xs" wrap>
+            {['small', 'medium', 'large'].map((value) => (
+              <Button key={value} variant="outline" disabled={disabled || size === value}
+                onPress={() => set(sizeAtom, value)}>{value}</Button>
+            ))}
+          </Row>
+          <Text size="xs">Stop after: {ttl}</Text>
+          <Row gap="xs" wrap>
+            {['30m', '1h', '2h'].map((value) => (
+              <Button key={value} variant="outline" disabled={disabled || ttl === value}
+                onPress={() => set(ttlAtom, value)}>{value}</Button>
+            ))}
+          </Row>
+          <Text size="xs">Docker may charge for compute and storage. Check billing before approving.</Text>
+          <Button disabled={locked || !valid} onPress={() => void runAction({
+            action: 'ensure', cloud: true, files: draft.files, instanceId: id, owner: git ? 'recipe' : 'mission',
+            size, ttl, ...(git ? { hints: { url, commit } } : {})
+          })}>Review or reconnect</Button>
+          <Button variant="outline" disabled={locked} onPress={() => void runAction({ action: 'cloudAudit' })}>
+            Check cloud inventory
+          </Button>
+        </Stack>
+      </Card>
+      {snapshot.cloudInstances?.map((row, i) => renderInstance(row, i, locked, true))}
+    </Stack>
+  )
+}
+
 export default function Panel() {
   const snapshot = read(snapshotAtom)
   if (snapshot?.error === 'unsupported_platform') {
@@ -553,8 +703,10 @@ export default function Panel() {
     )
   }
 
+  const cloudMode = read(cloudModeAtom)
   const instanceId = read(instanceIdAtom)
-  const filesDraft = read(filesDraftAtom)
+  const filesDraft = cloudMode ? read(cloudFilesAtom) : read(filesDraftAtom)
+  const cloudCheck = read(cloudCheckAtom)
   const busy = read(busyAtom)
   const requestError = read(requestErrorAtom)
   const filesResult = parseFiles(filesDraft)
@@ -611,80 +763,101 @@ export default function Panel() {
         </Stack>
       ) : null}
 
-      {snapshot && snapshot.instances.length > 0 ? (
-        <Stack gap="sm">
-          <Heading level={2}>Instances</Heading>
-          {snapshot.instances.map((instance, index) =>
-            renderInstance(instance, index, stateActionsDisabled)
-          )}
-        </Stack>
-      ) : null}
-
-      <Card title="Mission" description="Start with an empty folder. No Git repository required.">
-        <Stack gap="sm">
-          <Input
-            label="Mission ID"
-            value={instanceId}
-            placeholder="e.g. review-task-01"
-            maxLength={128}
-            disabled={controlsDisabled}
-            onChange={(value) => set(instanceIdAtom, value)}
-          />
-          <Text muted size="xs">
-            Use the same ID to reconnect.
-          </Text>
-          {hasApprovalForSelected ? (
-            <Callout tone="warning" title="Approval already pending">
-              Review the matching plan above before taking another action for this ID.
-            </Callout>
+      <Row gap="xs" wrap>
+        <Button variant="outline" disabled={controlsDisabled || !cloudMode}
+          onPress={() => {
+            set(deleteConfirmationsAtom, {})
+            set(cloudModeAtom, false)
+          }}>Local</Button>
+        <Button variant="outline" disabled={controlsDisabled || cloudMode || !snapshot}
+          onPress={() => {
+            set(deleteConfirmationsAtom, {})
+            set(cloudModeAtom, true)
+          }}>Docker Cloud</Button>
+      </Row>
+      {cloudMode && snapshot ? cloudPanel(snapshot, stateActionsDisabled) : (
+        <>
+          {snapshot && snapshot.instances.length > 0 ? (
+            <Stack gap="sm">
+              <Heading level={2}>Instances</Heading>
+              {snapshot.instances.map((instance, index) =>
+                renderInstance(instance, index, stateActionsDisabled)
+              )}
+            </Stack>
           ) : null}
-          {selectedIsRecipe ? (
-            <Callout tone="warning" title="Workspace Recipe controlled by Orca">
-              Resume this Workspace Recipe from its Orca Recipe controls.
-            </Callout>
-          ) : null}
-          {selectedIdAmbiguous ? (
-            <Callout tone="warning" title="Mission actions locked">
-              Multiple instances match this ID. Refresh and use the exact Mission ID before acting.
-            </Callout>
-          ) : null}
-          <Row gap="xs" wrap>
-            <Button
-              disabled={missionActionsDisabled || selectedId.length === 0 || hasApprovalForSelected}
-              onPress={() => void runAction({ action: 'ensure', instanceId: selectedId })}
-            >
-              Create / reuse
-            </Button>
-            <Button
-              variant="outline"
-              disabled={missionInspectDisabled || selectedId.length === 0}
-              onPress={() => void runAction({ action: 'status', instanceId: selectedId })}
-            >
-              Inspect
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={missionActionsDisabled || selectedId.length === 0}
-              onPress={() => void runAction({ action: 'resume', instanceId: selectedId })}
-            >
-              Resume
-            </Button>
-          </Row>
-        </Stack>
-      </Card>
 
-      <Card title="Git workspace" description="Open an existing project at its current commit.">
-        <Text>Choose Docker Sandbox in the project’s VM Recipe menu. Uncommitted edits stay local.</Text>
-      </Card>
+          <Card title="Mission" description="Start with an empty folder. No Git repository required.">
+            <Stack gap="sm">
+              <Input
+                label="Mission ID"
+                value={instanceId}
+                placeholder="e.g. review-task-01"
+                maxLength={128}
+                disabled={controlsDisabled}
+                onChange={(value) => set(instanceIdAtom, value)}
+              />
+              <Text muted size="xs">
+                Use the same ID to reconnect.
+              </Text>
+              {hasApprovalForSelected ? (
+                <Callout tone="warning" title="Approval already pending">
+                  Review the matching plan above before taking another action for this ID.
+                </Callout>
+              ) : null}
+              {selectedIsRecipe ? (
+                <Callout tone="warning" title="Workspace Recipe controlled by Orca">
+                  Resume this Workspace Recipe from its Orca Recipe controls.
+                </Callout>
+              ) : null}
+              {selectedIdAmbiguous ? (
+                <Callout tone="warning" title="Mission actions locked">
+                  Multiple instances match this ID. Refresh and use the exact Mission ID before acting.
+                </Callout>
+              ) : null}
+              <Row gap="xs" wrap>
+                <Button
+                  disabled={missionActionsDisabled || selectedId.length === 0 || hasApprovalForSelected}
+                  onPress={() => void runAction({ action: 'ensure', instanceId: selectedId })}
+                >
+                  Create / reuse
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={missionInspectDisabled || selectedId.length === 0}
+                  onPress={() => void runAction({ action: 'status', instanceId: selectedId })}
+                >
+                  Inspect
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={missionActionsDisabled || selectedId.length === 0}
+                  onPress={() => void runAction({ action: 'resume', instanceId: selectedId })}
+                >
+                  Resume
+                </Button>
+              </Row>
+            </Stack>
+          </Card>
 
-      <Card title="Native SBX files" description="Absolute host paths in merge order, one file per line.">
+          <Card title="Git workspace" description="Open an existing project at its current commit.">
+            <Text>Choose Docker Sandbox in the project’s VM Recipe menu. Uncommitted edits stay local.</Text>
+          </Card>
+
+        </>
+      )}
+
+      <Card title={cloudMode ? 'Cloud SBX files' : 'Native SBX files'} description="Absolute host paths in merge order, one file per line.">
         <Stack gap="sm">
           <Textarea
             label="Ordered SBX file paths"
             value={filesDraft}
             rows={3}
             disabled={stateActionsDisabled}
-            onChange={(value) => set(filesDraftAtom, value)}
+            onChange={(value) => {
+              set(cloudCheckAtom, null)
+              if (cloudMode) set(cloudFilesAtom, value)
+              else set(filesDraftAtom, value)
+            }}
             placeholder="/absolute/path/to/workload.yaml"
           />
           {filesResult.error ? (
@@ -707,17 +880,34 @@ export default function Panel() {
               {filesResult.files.length} ordered file{filesResult.files.length === 1 ? '' : 's'}.
             </Text>
           ) : null}
-          <Button
-            variant="outline"
-            disabled={stateActionsDisabled || filesResult.error !== null}
-            onPress={() => void runAction({ action: 'configure', files: filesResult.files })}
-          >
-            Save SBX file order
-          </Button>
+          {!cloudMode ? (
+            <Button
+              variant="outline"
+              disabled={stateActionsDisabled || filesResult.error !== null}
+              onPress={() => void runAction({ action: 'configure', files: filesResult.files })}
+            >
+              Save SBX file order
+            </Button>
+          ) : (
+            <>
+              <Text muted size="xs">
+                Check the paths above and the Orca Server kit with Docker Cloud without saving or creating a sandbox.
+                This checks the files only. It does not validate size, lifetime or Git access.
+              </Text>
+              <Button
+                variant="outline"
+                disabled={stateActionsDisabled || filesResult.error !== null}
+                onPress={() => void checkCloudPlan(filesResult.files)}
+              >
+                Check Docker Cloud plan
+              </Button>
+              {cloudCheck ? <Text size="xs">{cloudCheck}</Text> : null}
+            </>
+          )}
         </Stack>
       </Card>
 
-      <Card title="Saved configuration approval" description="Preview and authorize the current saved SBX file order.">
+      {!cloudMode ? <Card title="Saved configuration approval" description="Preview and authorize the current saved SBX file order.">
         <Stack gap="sm">
           {snapshot === null ? (
             <Callout tone="warning" title="Configuration unavailable">
@@ -781,7 +971,7 @@ export default function Panel() {
             <Text muted size="xs">No active configuration approvals.</Text>
           ) : null}
         </Stack>
-      </Card>
+      </Card> : null}
 
     </Stack>
   )
