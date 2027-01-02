@@ -448,8 +448,8 @@ function envList(text) {
   return response.result.environments
 }
 
-async function listEnvironments(run) {
-  return envList(await command(run, 'orca', ['environment', 'list', '--json'], 30000))
+async function listEnvironments(run, timeout = 30000) {
+  return envList(await command(run, 'orca', ['environment', 'list', '--json'], timeout))
 }
 
 function environmentEndpoint(env) {
@@ -562,13 +562,23 @@ async function waitRemoteRuntime(run, environmentId, runtimeId) {
 }
 
 async function waitSavedEnvironment(run, environmentId, name, runtimeId, installationId) {
-  for (let attempt = 0; attempt < 6; attempt++) {
+  // Orca can report a ready runtime before it persists the installation ID.
+  // Only retry the read. The registration may already have taken effect.
+  const deadline = performance.now() + 10000
+  let expectedInstallation = installationId
+  for (let attempt = 0; ; attempt++) {
+    if (attempt) {
+      const delay = attempt <= 6 ? 250 : 1000
+      if (performance.now() + delay >= deadline) break
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+    const remaining = Math.floor(deadline - performance.now())
+    if (remaining <= 0) break
     let list
     try {
-      list = await listEnvironments(run)
+      list = await listEnvironments(run, remaining)
     } catch (error) {
       if (error?.message !== 'command_failed') fail('environment_mismatch')
-      if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 250))
       continue
     }
     const matches = list.filter(
@@ -579,11 +589,13 @@ async function waitSavedEnvironment(run, environmentId, name, runtimeId, install
     if (matches.length === 1) {
       const env = matches[0]
       if (env.runtimeId != null && env.runtimeId !== runtimeId) fail('environment_mismatch')
-      if (env.installationId != null && installationId && env.installationId !== installationId)
-        fail('environment_mismatch')
+      if (env.installationId != null) {
+        if (!validId(env.installationId) || (expectedInstallation && env.installationId !== expectedInstallation))
+          fail('environment_mismatch')
+        expectedInstallation = env.installationId
+      }
       if (validId(env.runtimeId) && validId(env.installationId)) return env
     }
-    if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 250))
   }
   fail('environment_mismatch')
 }

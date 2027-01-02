@@ -213,14 +213,14 @@ test('Recipe verified restart allows runtime rotation with the same installation
   })
 })
 
-test('Mission initial pair verifies environment and registers exact folder', async (t) => {
+async function initialMission(t, savedRows = (env) => [env]) {
   const host = await listener()
   t.after(() => close(host.server))
   const calls = []
   let started = false
   let folderAdded = false
   let environmentAdded = false
-  const saved = () => environment({ hostPort: host.port })
+  let reads = 0
   const run = async (tool, args) => {
     calls.push({ tool, args })
     if (tool === 'sbx' && args[1] === 'port' && args[2] === 'publish') return '{}'
@@ -236,7 +236,7 @@ test('Mission initial pair verifies environment and registers exact folder', asy
     }
     if (tool === 'orca' && args[0] === 'status') return runtimeStatus('runtime-1')
     if (tool === 'orca' && args[0] === 'environment' && args[1] === 'list') {
-      return JSON.stringify({ ok: true, result: { environments: environmentAdded ? [saved()] : [] } })
+      return JSON.stringify({ ok: true, result: { environments: environmentAdded ? savedRows(environment({ hostPort: host.port }), ++reads) : [] } })
     }
     if (tool === 'orca' && args[0] === 'environment' && args[1] === 'add') {
       environmentAdded = true
@@ -273,7 +273,12 @@ test('Mission initial pair verifies environment and registers exact folder', asy
     throw new Error('unexpected synthetic command')
   }
 
-  const result = await connect(run, missionState(), { initial: true, restarted: false })
+  return { calls, pair: () => connect(run, missionState(), { initial: true, restarted: false }) }
+}
+
+test('Mission initial pair verifies environment and registers exact folder', async (t) => {
+  const { calls, pair } = await initialMission(t)
+  const result = await pair()
   assert.deepEqual(result, {
     runtimeId: 'runtime-1',
     installationId: 'installation-1',
@@ -290,6 +295,51 @@ test('Mission initial pair verifies environment and registers exact folder', asy
     calls.filter((call) => call.tool === 'orca' && call.args[0] === 'repo' && call.args[1] === 'add').length,
     1
   )
+})
+
+test('Mission waits for a late installation ID without repeating registration', async (t) => {
+  const { calls, pair } = await initialMission(t, (env, read) => {
+    if (read <= 6) return [{ ...env, installationId: null }]
+    return [env]
+  })
+  const result = await pair()
+  assert.equal(result.installationId, 'installation-1')
+  const commands = calls.filter(({ tool }) => tool === 'orca').map(({ args }) => args.slice(0, 2).join(' '))
+  assert.equal(commands.filter((command) => command === 'environment add').length, 1)
+  assert.equal(commands.filter((command) => command === 'repo add').length, 1)
+  const beforeWorkspace = commands.slice(commands.indexOf('environment add'), commands.indexOf('repo list'))
+  assert.equal(beforeWorkspace.filter((command) => command === 'environment list').length, 7)
+})
+
+test('Mission rejects a conflicting runtime while installation is pending', async (t) => {
+  const { calls, pair } = await initialMission(t, (env, read) => {
+    if (read === 1) return [{ ...env, installationId: null }]
+    return [{ ...env, runtimeId: 'other-runtime' }]
+  })
+  await assert.rejects(pair(), /environment_mismatch/)
+  assert.equal(calls.filter(({ args }) => args[0] === 'environment' && args[1] === 'list').length, 3)
+  assert.ok(!calls.some(({ args }) => args[0] === 'repo'))
+})
+
+test('Mission rejects an installation change between partial and complete records', async (t) => {
+  const { calls, pair } = await initialMission(t, (env, read) => {
+    if (read === 1) return [{ ...env, runtimeId: null, installationId: 'earlier-installation' }]
+    return [env]
+  })
+  await assert.rejects(pair(), /environment_mismatch/)
+  assert.ok(!calls.some(({ args }) => args[0] === 'repo'))
+})
+
+test('Mission stops waiting at the registration deadline without creating a folder', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { calls, pair } = await initialMission(t, (env) => {
+    now += 10000
+    return [{ ...env, installationId: null }]
+  })
+  await assert.rejects(pair(), /environment_mismatch/)
+  assert.equal(calls.filter(({ args }) => args[0] === 'environment' && args[1] === 'list').length, 2)
+  assert.ok(!calls.some(({ args }) => args[0] === 'repo'))
 })
 
 test('Mission verified restart restores saved loopback port and keeps saved bindings', async (t) => {
