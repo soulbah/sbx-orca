@@ -26,8 +26,8 @@ export function sandboxLabel(instanceId, git) {
 }
 
 export class Engine {
-  constructor({ store, run, dir, sbx, workspace, transport, review, planFingerprint = fingerprint }) {
-    Object.assign(this, { store, run, dir, sbx, workspace, transport, review, planFingerprint })
+  constructor({ store, run, dir, sbx, workspace, transport, review, buildProfile = profile, planFingerprint = fingerprint }) {
+    Object.assign(this, { store, run, dir, sbx, workspace, transport, review, buildProfile, planFingerprint })
   }
 
   async execute(request, defaults, signal) {
@@ -46,9 +46,9 @@ export class Engine {
       if (request.files && previous.files)
         requireMatch(JSON.stringify(request.files) === JSON.stringify(previous.files))
       if (!request.panel && (bot || owner === 'recipe')) requireMatch(Boolean(previous.automated) === bot)
-    } else if (!['ensure', 'create'].includes(action)) throw Error('unknown_instance')
+    } else if (request.expectedSandboxId || !['ensure', 'create'].includes(action)) throw Error('unknown_instance')
     const automated = previous?.automated ?? bot
-    const paired = owner === 'mission' || automated
+    const paired = owner === 'mission' || automated || transport.pairsWorkspace === true
     const paths = previous?.files ?? request.files ?? defaults
     const hasHints = hints && (hints.url || hints.path || hints.commit)
     const git =
@@ -58,8 +58,9 @@ export class Engine {
           : await workspace.gitContext(run, hints)
         : undefined
     const label = sandboxLabel(instanceId, git)
-    const sandboxName = previous?.sandboxName ?? label
-    if (previous && sandboxName !== label)
+    const selectedLabel = sbx.label ? sbx.label(instanceId, git) : label
+    const sandboxName = previous?.sandboxName ?? selectedLabel
+    if (previous && sandboxName !== label && sandboxName !== selectedLabel)
       requireMatch(sandboxName === 'sbxo-' + hash(instanceId).slice(0, 32))
     if (previous?.phase === 'deleted') {
       if (
@@ -72,7 +73,7 @@ export class Engine {
       throw Error('retired_instance')
     }
     if (bot && !previous && !request.permitted?.(paths)) throw Error('approval_required')
-    const { files, profileHash } = await profile(dir, paths, Boolean(previous))
+    const { files, profileHash } = await this.buildProfile(dir, paths, Boolean(previous))
     if (
       bot &&
       ['ensure', 'resume'].includes(action) &&
@@ -80,6 +81,14 @@ export class Engine {
         (previous && !previous.approvalHash))
     )
       throw Error('approval_required')
+    // Never hold the account store lock while waiting for a billing decision.
+    if (action === 'resume' && sbx.reviewResume) {
+      if (!previous?.sandboxId || !['ready', 'suspended'].includes(previous.phase)) throw Error('recovery_required')
+      const row = await sbx.inspect(run, sandboxName, previous.sandboxId)
+      requireMatch(row?.id === previous.sandboxId && row.name === sandboxName)
+      if (row.state !== 'stopped' || row.sessions !== 0) throw Error('state_conflict')
+      await sbx.reviewResume(previous, signal)
+    }
     let approvalHash
     let approved
     if (!previous) {
@@ -98,9 +107,11 @@ export class Engine {
       if (signal?.aborted) throw Error('cancelled')
       let st = await store.read(instanceId)
       if (Boolean(previous) !== Boolean(st)) throw Error('state_changed')
+      if (previous) requireMatch(st.sandboxId === previous.sandboxId)
+      if (action === 'resume' && sbx.reviewResume) requireMatch(st.phase === previous.phase)
       const fresh = !st
       const checkProfile = async () => {
-        if ((await profile(dir, paths, Boolean(previous))).profileHash !== profileHash)
+        if ((await this.buildProfile(dir, paths, Boolean(previous))).profileHash !== profileHash)
           throw Error('configuration_changed')
       }
       await checkProfile()
@@ -150,7 +161,7 @@ export class Engine {
         await checkProfile()
       }
       const inspect = async () => {
-        const info = await sbx.inspect(run, sandboxName)
+        const info = await sbx.inspect(run, sandboxName, st.sandboxId)
         requireMatch(info && info.id === st.sandboxId && info.name === sandboxName)
         return info
       }
@@ -165,7 +176,7 @@ export class Engine {
           !['suspended', 'deleting'].includes(st.phase)
         )
           throw Error('retention_blocked')
-        const observed = await sbx.inspect(run, sandboxName)
+        const observed = await sbx.inspect(run, sandboxName, st.sandboxId)
         if (observed) {
           requireMatch(
             observed.id === st.sandboxId && observed.state === 'stopped' && observed.sessions === 0
@@ -175,7 +186,7 @@ export class Engine {
           await store.write(st)
           await sbx.remove(run, st, files)
         } else if (st.phase !== 'deleting') throw Error('identity_conflict')
-        if (await sbx.inspect(run, sandboxName)) throw Error('removal_uncertain')
+        if (await sbx.inspect(run, sandboxName, st.sandboxId)) throw Error('removal_uncertain')
         if (paired) await transport.unlink(run, st)
         st.phase = 'deleted'
         await store.write(st)
@@ -210,7 +221,7 @@ export class Engine {
             st.sandboxId = id
             st.phase = 'connecting'
             await store.write(st)
-          })
+          }, checkProfile)
           requireMatch(!st.sandboxId || detachedId === st.sandboxId)
           st.sandboxId = detachedId
           requireMatch(validId(st.sandboxId))

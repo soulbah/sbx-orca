@@ -42,12 +42,12 @@ function validWorkspaceSelector(value) {
   )
 }
 
-function automatedRecipe(st) {
-  return st?.owner === 'recipe' && st.automated === true
+function pairedRecipe(st) {
+  return st?.owner === 'recipe' && (st.automated === true || st.privateWorkspace === true)
 }
 
 function savedEnvironmentOwner(st) {
-  return st?.owner === 'mission' || automatedRecipe(st)
+  return st?.owner === 'mission' || pairedRecipe(st)
 }
 
 function validate(run, st, options) {
@@ -77,7 +77,7 @@ function validate(run, st, options) {
     fail('invalid_request')
   }
 
-  if (st.owner === 'mission' || automatedRecipe(st)) {
+  if (st.owner === 'mission' || pairedRecipe(st)) {
     if (options.initial) {
       if (st.environmentId || st.workspaceSelector) fail('invalid_request')
     } else if (
@@ -710,16 +710,17 @@ async function verifyPort(run, st, hostPort) {
   return mapping
 }
 
-export async function verifyMission(run, st) {
+export async function verifyMission(run, st, ports) {
   if (!savedEnvironmentOwner(st)) fail('invalid_request')
   validate(run, st, { initial: false, restarted: false })
   const env = exactEnvironment(await listEnvironments(run), st, false)
   const hostPort = environmentEndpoint(env)
-  await verifyPort(run, st, hostPort)
+  if (ports) ports.verify(st, hostPort)
+  else await verifyPort(run, st, hostPort)
   await remoteRuntime(run, st.environmentId, st.runtimeId)
   const repoId = await findWorkspace(run, st)
   if (!repoId || (await readWorktree(run, st, repoId)) !== st.workspaceSelector) fail('workspace_incomplete')
-  if (automatedRecipe(st)) await verifyGitWorktree(run, st)
+  if (pairedRecipe(st)) await verifyGitWorktree(run, st)
   return {
     runtimeId: st.runtimeId,
     installationId: st.installationId,
@@ -753,9 +754,9 @@ async function activityRows(run, commandName, st, auth) {
   return nativeRows(text, commandName === 'terminal' ? 'terminals' : 'agents')
 }
 
-export async function assertIdle(run, st) {
+export async function assertIdle(run, st, ports) {
   if (savedEnvironmentOwner(st)) {
-    await verifyMission(run, st)
+    await verifyMission(run, st, ports)
   } else {
     validate(run, st, { initial: false, restarted: false })
     if (st.owner !== 'recipe') fail('invalid_request')
@@ -804,10 +805,10 @@ async function verifySandboxAbsent(run, st) {
   }
 }
 
-export async function unlink(run, st) {
+export async function unlink(run, st, verifyAbsent = verifySandboxAbsent) {
   if (!savedEnvironmentOwner(st)) fail('invalid_request')
   validate(run, st, { initial: false, restarted: false })
-  await verifySandboxAbsent(run, st)
+  await verifyAbsent(run, st)
   const saved = await listEnvironments(run)
   if (!relatedEnvironments(saved, st).length) return true
   exactEnvironment(saved, st, false)
@@ -863,7 +864,7 @@ async function startOrReuse(run, st, mode, initial, restarted, mapping) {
   return { runtimeId, installationId, startOutput: '' }
 }
 
-export async function connect(run, st, options = {}) {
+export async function connect(run, st, options = {}, ports) {
   const initial = options?.initial ?? false
   const restarted = options?.restarted ?? false
   validate(run, st, { initial, restarted })
@@ -871,16 +872,18 @@ export async function connect(run, st, options = {}) {
   let mapping
   if (savedEnvironmentOwner(st) && !initial) {
     priorBinding = await missionBinding(run, st, restarted)
-    mapping = await restoreSavedPort(run, st, priorBinding.hostPort, restarted)
+    mapping = ports
+      ? await ports.bind(st, priorBinding.hostPort)
+      : await restoreSavedPort(run, st, priorBinding.hostPort, restarted)
   } else {
-    mapping = await publishDynamic(run, st)
+    mapping = ports ? await ports.bind(st) : await publishDynamic(run, st)
   }
 
   const started = await startOrReuse(run, st, st.owner, initial, restarted, mapping)
   const runtimeId = started.runtimeId
   let installationId = started.installationId
   let code = ''
-  if ((st.owner === 'recipe' && !automatedRecipe(st)) || initial) {
+  if ((st.owner === 'recipe' && !pairedRecipe(st)) || initial) {
     try {
       const offer = pairingCode(started.startOutput, st.owner === 'recipe' ? st.projectRoot : '')
       code = offer
@@ -890,7 +893,7 @@ export async function connect(run, st, options = {}) {
     await verifyPairing(run, code, runtimeId)
   }
 
-  if (st.owner === 'recipe' && !automatedRecipe(st)) {
+  if (st.owner === 'recipe' && !pairedRecipe(st)) {
     return { runtimeId, installationId, pairingCode: code }
   }
 
@@ -907,6 +910,6 @@ export async function connect(run, st, options = {}) {
   }
   const workspaceSelector = await ensureWorkspace(run, { ...st, environmentId, runtimeId, installationId })
   const evidence = { runtimeId, installationId, environmentId, workspaceSelector }
-  await verifyMission(run, { ...st, ...evidence })
+  await verifyMission(run, { ...st, ...evidence }, ports)
   return evidence
 }

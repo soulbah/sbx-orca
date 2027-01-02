@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { listen, validId } from './bridge.mjs'
-import { run, privateDir, profile } from './host.mjs'
+import { run, privateDir, profile, cloudProfile } from './host.mjs'
 import { fingerprint, matches, permits } from './approval.mjs'
 import { Store } from './store.mjs'
+import { cloudInstances } from './cloud.mjs'
 import { Engine } from './engine.mjs'
 import * as sbx from './sbx.mjs'
 import * as workspace from './workspace.mjs'
 import * as transport from './transport.mjs'
+
+function validCloudFiles(paths) {
+  return Array.isArray(paths) && paths.length <= 31 &&
+    paths.every((path) => typeof path === 'string' && path.startsWith('/') && path.length <= 4096) &&
+    paths.join('\n').length <= 32768 && new Set(paths).size === paths.length
+}
 
 let stop
 const category = (e) => (/^[a-z][a-z_]{1,60}$/.test(e?.message) ? e.message : 'operation_failed')
@@ -27,7 +34,7 @@ export default function activate(orca) {
   return startWorker(orca, join(homedir(), '.sbx-orca'), run)
 }
 
-export async function startWorker(orca, root, runner) {
+export async function startWorker(orca, root, runner, cloudBackend) {
   const dir = await privateDir(root)
   const disk = new Store(join(dir, 'instances'))
   // Wait locally before competing for the cross-process lock. An SBX build
@@ -44,6 +51,16 @@ export async function startWorker(orca, root, runner) {
     }
   }
   let records = await store.withLock(() => store.list())
+  // The installed worker has no live cloud backend. Only trusted host code
+  // can supply one. Panel requests cannot enable the provider.
+  const cloud = cloudBackend && cloudInstances({
+    ...cloudBackend, dir,
+    async review(id, plan, signal) {
+      await review(id, plan, signal)
+      return true
+    }
+  })
+  let cloudRecords = cloud ? await cloud.list() : []
   let files = (await orca.storage.get('files')) ?? []
   let approvals = (await orca.storage.get('approvals')) ?? []
   let preview
@@ -78,10 +95,18 @@ export async function startWorker(orca, root, runner) {
         projectRoot
       })
     )
+    const cloudRows = cloudRecords.map(({ instanceId, owner, phase, sandboxName, sandboxId,
+      files, environmentId, workspaceSelector, projectRoot, cloudState }) => ({
+      instanceId, owner, phase, sandboxName, sandboxId, files, environmentId, workspaceSelector,
+      projectRoot, cloudState, automated: false
+    }))
     const activity = [...jobs.values()]
       .reverse()
       .sort((a, b) => Number(b.phase === 'approval') - Number(a.phase === 'approval'))
-    return JSON.parse(JSON.stringify({ files, instances, jobs: activity, error, approvals, preview }))
+    return JSON.parse(JSON.stringify({
+      files, instances, cloudInstances: cloudRows, cloudEnabled: Boolean(cloud),
+      jobs: activity, error, approvals, preview
+    }))
   }
   async function publish() {
     const count = pending.size
@@ -127,27 +152,31 @@ export async function startWorker(orca, root, runner) {
     const { instanceId: id, owner } = request
     if (!validId(id)) throw Error('invalid_id')
     if (active.has(id) || configuring || active.size >= 3) throw Error('busy')
-    const job = { instanceId: id, owner, phase: 'planning' }
+    if (request.cloud && [...active.keys()].some((key) => jobs.get(key)?.cloud)) throw Error('busy')
+    if (request.cloud && !cloud) throw Error('cloud_disabled')
+    const job = { instanceId: id, owner, phase: 'planning', cloud: request.cloud === true }
     jobs.set(id, job)
     for (const key of jobs.keys()) if (jobs.size > 32 && !active.has(key) && key !== id) jobs.delete(key)
-    const task = engine
-      .execute(request, files, signal)
-      .then((result) => {
-        job.phase = 'ready'
-        return result
-      })
-      .catch((error) => {
-        job.phase = 'failed'
-        job.error = category(error)
-        throw error
-      })
+    const operation = request.cloud ? cloud(request, request.files ?? [], signal) : engine.execute(request, files, signal)
+    const task = operation
       .finally(async () => {
-        active.delete(id)
-        try {
-          records = await store.withLock(() => store.list())
-        } finally {
-          void publish()
+        if (request.cloud) cloudRecords = await cloud.list()
+        else records = await store.withLock(() => store.list())
+      })
+      .then(
+        (result) => {
+          job.phase = 'ready'
+          return result
+        },
+        (error) => {
+          job.phase = 'failed'
+          job.error = category(error)
+          throw error
         }
+      )
+      .finally(() => {
+        active.delete(id)
+        void publish()
       })
     active.set(id, task)
     void publish()
@@ -211,13 +240,58 @@ export async function startWorker(orca, root, runner) {
   const close = await listen(dir, start, bot, configurations)
   stop = () => {
     for (const review of pending.values()) review.settle(false)
+    cloud?.close()
     close()
   }
   orca.panels.handle('snapshot', () => snapshot())
+  orca.panels.handle('checkCloudPlan', async (input) => {
+    if (configuring || active.size) return 'busy'
+    configuring = true
+    try {
+      const paths = input?.files
+      if (!validCloudFiles(paths)) return 'invalid_files'
+      const current = await cloudProfile(dir, paths)
+      const name = 'mission-check-' + randomUUID().slice(0, 8)
+      await sbx.cloudPlan(runner, name, current.files)
+      if ((await cloudProfile(dir, paths, true)).profileHash !== current.profileHash) return 'changed'
+      return 'planned'
+    } catch (error) {
+      return error?.message === 'cloud_access_required' ? 'cloud_access_required' : 'unavailable'
+    } finally {
+      configuring = false
+    }
+  })
   orca.panels.handle('action', async (input) => {
     try {
       const { action, instanceId: id, token } = input
-      if (['preview', 'authorize', 'revoke'].includes(action)) {
+      if (input.cloud !== undefined && typeof input.cloud !== 'boolean') throw Error('invalid_request')
+      if (input.cloud === true && !['ensure', 'reconnect', 'resume', 'status', 'suspend', 'delete'].includes(action))
+        throw Error('invalid_request')
+      if (action === 'cloudAudit') {
+        if (!cloud) throw Error('cloud_disabled')
+        if (active.size || configuring) throw Error('busy')
+        configuring = true
+        try {
+          cloudRecords = await cloud.audit()
+        } finally {
+          configuring = false
+        }
+        void publish()
+      } else if (input.cloud === true) {
+        if (!cloud) throw Error('cloud_disabled')
+        const previous = cloudRecords.find((row) => row.instanceId === id)
+        if (action !== 'ensure' && !previous) throw Error('unknown_instance')
+        if (action === 'ensure' && !validCloudFiles(input.files)) throw Error('invalid_files')
+        const owner = action === 'ensure' ? input.owner : previous.owner
+        if (!['mission', 'recipe'].includes(owner)) throw Error('invalid_request')
+        void start({
+          cloud: true, instanceId: id, action, owner,
+          files: action === 'ensure' ? input.files : undefined,
+          hints: action === 'ensure' ? input.hints : undefined,
+          size: input.size, ttl: input.ttl,
+          confirmSandboxId: input.confirmSandboxId, workValidated: input.workValidated
+        }).catch(() => {})
+      } else if (['preview', 'authorize', 'revoke'].includes(action)) {
         if (configuring || active.size) throw Error('busy')
         configuring = true
         try {
@@ -274,6 +348,8 @@ export async function startWorker(orca, root, runner) {
       } else if (action === 'approve' || action === 'cancel') {
         const request = pending.get(id)
         if (!request || request.token !== token) throw Error('expired_approval')
+        if (action === 'approve' && jobs.get(id)?.cloud && input.acceptCharges !== true)
+          throw Error('billing_consent_required')
         request.settle(action === 'approve')
       } else if (['ensure', 'status', 'resume', 'suspend', 'delete'].includes(action)) {
         const record = records.find((r) => r.instanceId === id)

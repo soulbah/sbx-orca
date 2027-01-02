@@ -188,12 +188,12 @@ function validateRootState(runCommand, st, initial) {
   }
 }
 
-async function remoteRoot(runCommand, st, initial, expectedRoot) {
+async function remoteRoot(runCommand, st, initial, expectedRoot, execArgs) {
   let homeOutput
   try {
     homeOutput = await runCommand(
       'sbx',
-      ['--no-input', 'exec', '--no-progress', st.sandboxName, 'printenv', 'HOME'],
+      [...execArgs, 'printenv', 'HOME'],
       { timeout: 30_000 }
     )
   } catch {
@@ -217,10 +217,7 @@ async function remoteRoot(runCommand, st, initial, expectedRoot) {
     await runCommand(
       'sbx',
       [
-        '--no-input',
-        'exec',
-        '--no-progress',
-        st.sandboxName,
+        ...execArgs,
         'sh',
         '-c',
         verifyRemoteRoot,
@@ -245,18 +242,16 @@ function savedGitContext(st) {
   }
 }
 
-async function prepareGitRoot(runCommand, st, root, context, initial) {
+async function prepareGitRoot(runCommand, st, root, context, initial, execArgs) {
   const execGit = async (...gitArgs) => {
     try {
       return await runCommand(
         'sbx',
         [
-          '--no-input',
-          'exec',
-          '--no-progress',
+          ...execArgs.slice(0, -1),
           '--env',
           'GIT_TERMINAL_PROMPT=0',
-          st.sandboxName,
+          execArgs.at(-1),
           'git',
           ...gitArgs
         ],
@@ -285,11 +280,12 @@ async function prepareGitRoot(runCommand, st, root, context, initial) {
   }
 }
 
-export async function prepareRoot(runCommand, st, initial) {
+export async function prepareRoot(runCommand, st, initial, execArgs) {
   validateRootState(runCommand, st, initial)
   const context = st.owner === 'recipe' ? savedGitContext(st) : undefined
   const expectedRoot = st.projectRoot || ''
-  const root = await remoteRoot(runCommand, st, initial, expectedRoot)
-  if (st.owner === 'recipe') await prepareGitRoot(runCommand, st, root, context, initial)
+  const target = execArgs ?? ['--no-input', 'exec', '--no-progress', st.sandboxName]
+  const root = await remoteRoot(runCommand, st, initial, expectedRoot, target)
+  if (st.owner === 'recipe') await prepareGitRoot(runCommand, st, root, context, initial, target)
   return root
 }

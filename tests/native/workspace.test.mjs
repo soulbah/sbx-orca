@@ -178,3 +178,44 @@ test('prepareRoot maps native failures to generic categories', async () => {
     (error) => error.message === 'remote_root_unverified'
   )
 })
+
+test('cloud Git checkout uses the approved commit even when the branch moves', async (t) => {
+  const { execFileSync } = await import('node:child_process')
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'sbx-cloud-git-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const origin = path.join(dir, 'origin')
+  const guest = path.join(dir, 'guest')
+  const checkout = path.join(guest, '.sbx-orca', 'orca-project')
+  await mkdir(checkout, { recursive: true })
+  // Resolve only the synthetic URL to an isolated local repository. No network protocols.
+  const git = (...args) => execFileSync('git', args, {
+    cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file://' + origin + '.insteadOf',
+      GIT_CONFIG_VALUE_0: url, GIT_TERMINAL_PROMPT: '0'
+    }
+  })
+  git('init', '-q', origin)
+  const commit = (subject) => git('-C', origin, '-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', subject)
+  commit('pinned')
+  const pinned = git('-C', origin, 'rev-parse', 'HEAD').trim()
+  commit('newer')
+  const target = ['--cloud', '--no-input', 'exec', 'sbx_demo']
+  const st = { owner: 'recipe', sandboxName: 'git-demo', git: { url, commit: pinned } }
+  const run = async (tool, args) => {
+    assert.equal(tool, 'sbx')
+    assert.deepEqual(args.slice(0, 3), target.slice(0, 3))
+    if (args[3] === 'sbx_demo' && args[4] === 'printenv') return guest
+    if (args[3] === 'sbx_demo' && args[4] === 'sh') return ''
+    assert.deepEqual(args.slice(3, 7), ['--env', 'GIT_TERMINAL_PROMPT=0', 'sbx_demo', 'git'])
+    return git(...args.slice(7))
+  }
+  assert.equal(await prepareRoot(run, st, true, target), checkout)
+  assert.equal(git('-C', checkout, 'rev-parse', 'HEAD').trim(), pinned)
+  st.projectRoot = checkout
+  assert.equal(await prepareRoot(run, st, false, target), checkout)
+  git('-C', checkout, 'checkout', '--detach', 'origin/HEAD')
+  await assert.rejects(prepareRoot(run, st, false, target), /workspace_git_unverified/)
+})

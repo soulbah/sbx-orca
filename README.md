@@ -33,6 +33,7 @@ The trusted worker runs on your Mac with your account's permissions and invokes 
 
 ## Guides
 
+- [Docker Cloud preview](docs/cloud-beta.md) covers plan checks and the offline prototype. Cloud creation is disabled.
 - [Workspace and Mission](docs/recipe.md), [native SBX files](docs/sbx.md), and [server kit](docs/kits.md)
 - [Automation](docs/automation.md) and [connection diagnostics](docs/transport.md)
 - [Compatibility](docs/release-notes.md) and [release verification](docs/e2e.md)
