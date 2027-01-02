@@ -147,3 +147,13 @@ test('private Git transport registers a saved workspace and checks its HEAD over
   fixture.head = 'b'.repeat(40)
   await assert.rejects(transport.verifyMission(run, { ...workspace, ...link }), /workspace_incomplete/)
 })
+
+test('a failed reconnect closes only the listener owned by that instance', async (t) => {
+  const { fixture, transport, run } = setup(t)
+  const saved = { ...state, ...await transport.connect(run, state, { initial: true }) }
+  transport.disconnect({ ...saved, instanceId: 'other' })
+  await exchange(fixture.port)
+  fixture.broken = true
+  await assert.rejects(transport.connect(run, saved, { restarted: true }))
+  await assert.rejects(exchange(fixture.port), /ECONNREFUSED/)
+})

@@ -389,8 +389,9 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
     workValidated: false
   }
   const suspended = instance.phase === 'suspended' || stopped
+  const finishing = cloud && instance.phase === 'deleting' && observed === 'missing' && !!instance.sandboxId
   const canDelete =
-    suspended &&
+    (suspended || finishing) &&
     typeof instance.sandboxId === 'string' &&
     instance.sandboxId.length > 0 &&
     confirmation.sandboxId === instance.sandboxId &&
@@ -423,7 +424,7 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
         {cloud && displayPhase === 'recorded' ? (
           <Text muted size="xs">Check cloud inventory or reconnect to verify the saved instance.</Text>
         ) : null}
-        {blocked ? (
+        {blocked && !finishing ? (
           <Callout tone="warning" title="Manual review required">
             Check the exact ID and billing in Docker. The plugin keeps this record and will not adopt a replacement.
           </Callout>
@@ -461,10 +462,12 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
         {suspended && !cloud && instance.owner === 'recipe' && !instance.automated ? (
           <Text muted size="xs">Resume this workspace in Orca Recipe controls.</Text>
         ) : null}
-        {instance.phase === 'suspended' && !blocked ? (
+        {(instance.phase === 'suspended' && !blocked) || finishing ? (
           <Stack gap="xs">
             <Callout tone="danger" title="Confirm deletion">
-              Deleting this suspended sandbox can permanently erase files and scoped secrets. Save and validate work first.
+              {finishing
+                ? 'The sandbox no longer appears in Docker. Confirm its ID to finish removing the Orca connection.'
+                : 'Deleting this suspended sandbox can permanently erase files and scoped secrets. Save and validate work first.'}
             </Callout>
             {instance.sandboxId ? (
               <>
@@ -506,7 +509,7 @@ function renderInstance(instance: Instance, index: number, actionsDisabled: bool
                     })
                   }
                 >
-                  Delete suspended instance
+                  {finishing ? 'Finish cloud cleanup' : 'Delete suspended instance'}
                 </Button>
               </>
             ) : (

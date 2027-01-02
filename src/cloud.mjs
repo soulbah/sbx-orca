@@ -12,23 +12,27 @@ const prefix = ['--cloud', '--no-input']
 
 // Inventory is an adapter contract, not an assumption about the CLI's JSON shape.
 // A missing row is evidence of absence only in a complete account inventory.
-async function observe(inventory, name, id) {
-  const snapshot = await inventory()
+function indexInventory(snapshot) {
   if (snapshot?.complete !== true || !Array.isArray(snapshot.rows) || snapshot.rows.length > 10000)
     throw Error('inventory_unavailable')
-  const rows = snapshot.rows.filter((row) => {
+  const byId = new Map()
+  const byName = new Map()
+  for (const row of snapshot.rows) {
     if (!cloudId(row?.id) || typeof row.name !== 'string' || !row.name || row.name.length > 256)
       throw Error('inventory_unavailable')
-    return row.name === name || row.id === id
-  })
-  if (!rows.length) return null
-  const row = rows[0]
-  if (rows.length !== 1 || row.name !== name || (id && row.id !== id)) throw Error('identity_conflict')
-  if (row.state === 'expired') throw Error('cloud_expired')
-  if (!['starting', 'running', 'stopping', 'stopped', 'deleting'].includes(row.state) ||
-      !Number.isSafeInteger(row.sessions) || row.sessions < 0 || typeof row.detached !== 'boolean')
-    throw Error('state_conflict')
-  return { name, id: row.id, state: row.state, detached: row.detached, sessions: row.sessions }
+    byId.set(row.id, byId.has(row.id) ? null : row)
+    byName.set(row.name, byName.has(row.name) ? null : row)
+  }
+  return (name, id) => {
+    const row = byName.get(name)
+    if (row === undefined && !byId.has(id)) return null
+    if (!row || (id && row.id !== id) || byId.get(row.id) !== row) throw Error('identity_conflict')
+    if (row.state === 'expired') throw Error('cloud_expired')
+    if (!['starting', 'running', 'stopping', 'stopped', 'deleting'].includes(row.state) ||
+        !Number.isSafeInteger(row.sessions) || row.sessions < 0 || typeof row.detached !== 'boolean')
+      throw Error('state_conflict')
+    return { name, id: row.id, state: row.state, detached: row.detached, sessions: row.sessions }
+  }
 }
 
 // No live worker registration until cloud receipts, inventory and private transport
@@ -37,16 +41,26 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
   if (typeof account !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(account))
     throw Error('cloud_account_required')
   const store = new Store(join(dir, 'cloud-' + hash(account)))
+  let closed = false
   async function inventory() {
-    const snapshot = await list()
+    if (closed) throw Error('cancelled')
+    let snapshot
+    try {
+      snapshot = await list()
+    } catch {
+      throw Error('inventory_unavailable')
+    }
+    if (closed) throw Error('cancelled')
     if (snapshot?.account !== account) throw Error('identity_conflict')
-    return snapshot
+    return indexInventory(snapshot)
   }
-  const inspect = (_, name, id) => observe(inventory, name, id)
+  const observe = async (name, id) => (await inventory())(name, id)
+  const inspect = (_, name, id) => observe(name, id)
 
-  transport ??= privateTransport({ inventory: (name, id) => observe(inventory, name, id) })
+  transport ??= privateTransport({ inventory: observe })
 
-  async function command(args) {
+  async function command(args, signal) {
+    if (closed || signal?.aborted) throw Error('cancelled')
     try {
       return await run('sbx', [...prefix, ...args])
     } catch {
@@ -56,7 +70,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
 
   async function confirm(name, id, target) {
     for (let i = 0; i < 12; i++) {
-      const row = await observe(inventory, name, id)
+      const row = await observe(name, id)
       if (target === 'deleted' && !row) return
       if (row?.state === target && (target === 'running' ? row.detached : row.sessions === 0)) return
       if (i < 11) await sleep(1000)
@@ -66,7 +80,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
 
   async function requireIdle(st, state) {
     if (!cloudId(st.sandboxId)) throw Error('identity_conflict')
-    const row = await observe(inventory, st.sandboxName, st.sandboxId)
+    const row = await observe(st.sandboxName, st.sandboxId)
     if (row?.state !== state || row.sessions !== 0 || (state === 'running' && !row.detached))
       throw Error('state_conflict')
   }
@@ -75,21 +89,27 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
     if (await review(id, plan, signal) !== true) throw Error('approval_required')
   }
 
-  function adapter(size, ttl, owner) {
+  function adapter(size, ttl, owner, signal) {
     return {
       inspect,
+      // Orca environment names share a namespace across local and cloud accounts.
+      label(instanceId, git) {
+        const scope = JSON.stringify([account, instanceId])
+        return (git ? 'cloud-git-' : 'cloud-mission-') + hash(scope).slice(0, 16)
+      },
       async plan(_, name, files) {
         const plan = await cloudPlan(run, name, files)
         const mode = owner === 'recipe' ? 'Workspace' : 'Mission'
         return `Docker Cloud ${mode} • ${size} • ${ttl} • stop on timeout\nCloud charges may apply.\n\n` + plan
       },
-      async create(_, name, files, approved, record) {
+      async create(_, name, files, approved, record, checkProfile) {
         if (await this.plan(run, name, files) !== approved) throw Error('plan_mismatch')
         if (await inspect(run, name)) throw Error('name_occupied')
+        await checkProfile()
         const output = await command([
           'env', 'create', '--force', '--skip-host-commands', '--name', name,
           '--type', size, '--ttl', ttl, '--on-timeout', 'stop', ...files
-        ])
+        ], signal)
         // Never infer ownership from a name after an ambiguous response.
         if (typeof output !== 'string' || output.length > 129) throw Error('uncertain')
         const id = output.endsWith('\n') ? output.slice(0, -1) : output
@@ -101,7 +121,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
       async suspend(_, st) {
         await requireIdle(st, 'running')
         transport.disconnect?.(st)
-        await command(['stop', st.sandboxId])
+        await command(['stop', st.sandboxId], signal)
         await confirm(st.sandboxName, st.sandboxId, 'stopped')
       },
       async reviewResume(st, signal) {
@@ -110,12 +130,12 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
       async restart(_, st) {
         await requireIdle(st, 'stopped')
         // Cloud exec starts an existing ID. A named run can create a replacement.
-        await command(['exec', st.sandboxId, 'true'])
+        await command(['exec', st.sandboxId, 'true'], signal)
         await confirm(st.sandboxName, st.sandboxId, 'running')
       },
       async remove(_, st) {
         await requireIdle(st, 'stopped')
-        await command(['rm', '--force', st.sandboxId])
+        await command(['rm', '--force', st.sandboxId], signal)
         await confirm(st.sandboxName, st.sandboxId, 'deleted')
       }
     }
@@ -126,7 +146,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
     prepareRoot(_, st, initial) {
       if (!cloudId(st.sandboxId)) throw Error('identity_conflict')
       const checkedRun = async (...args) => {
-        const row = await observe(inventory, st.sandboxName, st.sandboxId)
+        const row = await observe(st.sandboxName, st.sandboxId)
         if (row?.state !== 'running' || !row.detached) throw Error('stopped')
         return run(...args)
       }
@@ -134,6 +154,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
     }
   }
   const execute = async (request, files = [], signal) => {
+    if (closed) throw Error('cancelled')
     const { instanceId, action, confirmSandboxId, workValidated, bot, owner = 'mission',
       size = 'small', ttl = '30m', hints } = request
     if (bot || !['mission', 'recipe'].includes(owner) ||
@@ -149,7 +170,7 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
       expectedSandboxId = record.sandboxId
     }
     const engine = new Engine({
-      dir, store, run, sbx: adapter(size, ttl, owner), workspace, transport, buildProfile: cloudProfile,
+      dir, store, run, sbx: adapter(size, ttl, owner, signal), workspace, transport, buildProfile: cloudProfile,
       review: consent
     })
     return engine.execute({
@@ -162,13 +183,11 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
   // authorizes adoption, cleanup or recreation.
   execute.audit = async () => {
     const records = await execute.list()
-    const snapshot = await inventory()
-    if (snapshot?.complete !== true || !Array.isArray(snapshot.rows) || snapshot.rows.length > 10000)
-      throw Error('inventory_unavailable')
+    const lookup = await inventory()
     for (const record of records) {
       if (record.phase === 'deleted') continue
       try {
-        const row = await observe(() => snapshot, record.sandboxName, record.sandboxId)
+        const row = lookup(record.sandboxName, record.sandboxId)
         if (!row) record.cloudState = 'missing'
         else if (!record.sandboxId || !['ready', 'suspended'].includes(record.phase)) record.cloudState = 'orphan'
         else record.cloudState = row.state
@@ -181,6 +200,9 @@ export function cloudInstances({ dir, account, run, inventory: list, transport, 
     }
     return records
   }
-  execute.close = () => transport.close?.()
+  execute.close = () => {
+    closed = true
+    transport.close?.()
+  }
   return execute
 }

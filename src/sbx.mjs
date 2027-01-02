@@ -458,5 +458,7 @@ export async function cloudPlan(runCommand, name, files) {
     '--cloud', '--no-input', 'env', 'plan', '--skip-host-commands', '--name', name, ...paths
   ])
   identityLines(output, name)
+  // A truncated plan can already contain both identity lines.
+  splitApprovalStatus(output)
   return output
 }

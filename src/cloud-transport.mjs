@@ -11,7 +11,7 @@ export function openChannel(id) {
   return spawn('/usr/bin/ssh', [
     '-T', '-S', 'none', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', 'UpdateHostKeys=no', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no',
-    '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10',
+    '-o', 'ClearAllForwardings=yes', '-o', 'PermitLocalCommand=no', '-o', 'ConnectTimeout=10',
     '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2',
     '-W', '127.0.0.1:39817', '-l', id, 'sbx_cloud'
   ], {
@@ -38,7 +38,7 @@ export function privateTransport({ inventory, open = openChannel }) {
 
   function disconnect(st) {
     const tunnel = tunnels.get(st.sandboxId)
-    if (!tunnel) return
+    if (!tunnel || (st.instanceId && tunnel.instanceId !== st.instanceId)) return
     tunnels.delete(st.sandboxId)
     tunnel.server.close()
     for (const socket of tunnel.sockets) socket.destroy()
@@ -63,13 +63,15 @@ export function privateTransport({ inventory, open = openChannel }) {
         socket.destroy()
         if (channel && channel.exitCode === null && channel.signalCode === null) channel.kill('SIGKILL')
       }
+      // Incoming client traffic cannot extend the wait for the first remote byte.
+      const deadline = setTimeout(end, 15000)
       socket.once('error', end)
       socket.once('close', () => {
+        clearTimeout(deadline)
         sockets.delete(socket)
         end()
       })
       // A listener probe should not start a remote session.
-      socket.setTimeout(15000, end)
       socket.once('readable', async () => {
         if (socket.destroyed || !socket.readableLength) return socket.destroy()
         try {
@@ -80,7 +82,7 @@ export function privateTransport({ inventory, open = openChannel }) {
           channel.once('close', () => socket.end())
           channel.stdin.once('error', end)
           channel.stdout.once('error', end)
-          channel.stdout.once('data', () => socket.setTimeout(0))
+          channel.stdout.once('data', () => clearTimeout(deadline))
           channel.stdout.pipe(socket)
           socket.pipe(channel.stdin)
         } catch {
@@ -129,11 +131,10 @@ export function privateTransport({ inventory, open = openChannel }) {
     pairsWorkspace: true,
     async connect(run, st, options) {
       validate(st)
-      const existing = tunnels.has(st.sandboxId)
       try {
         return await orca.connect(channelRun(run, st), paired(st), options, ports)
       } catch (error) {
-        if (!existing) disconnect(st)
+        disconnect(st)
         throw error
       }
     },

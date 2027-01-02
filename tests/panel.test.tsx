@@ -434,3 +434,26 @@ test('expired cloud records never display ready or expose lifecycle controls', a
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
+
+test('interrupted cloud deletion requires the exact ID before finishing cleanup', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: {
+    snapshot: () => ({
+      ...blankSnapshot([]), cloudEnabled: true,
+      cloudInstances: [{
+        instanceId: 'earlier', owner: 'mission', phase: 'deleting', cloudState: 'missing',
+        sandboxName: 'mission-old', sandboxId: 'sbx_old'
+      }]
+    })
+  } }) })
+  await view.settled()
+  await view.press({ text: 'Docker Cloud' })
+  const cleanup = () => view.find({ text: 'Finish cloud cleanup' })
+  assert.equal(cleanup()?.disabled, true)
+  assert.ok(!view.find({ text: 'Resume instance earlier' }))
+  await view.type({ label: 'Type exact sandbox ID' }, 'sbx_old', { replace: true })
+  assert.equal(cleanup()?.disabled, true)
+  await view.press({ text: 'Confirm saved and validated work' })
+  assert.ok(cleanup() && !cleanup()?.disabled)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

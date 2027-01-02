@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -45,7 +45,7 @@ async function fixture(t) {
         assert.ok(args.includes('--skip-host-commands'))
         if (args[3] === 'plan') {
           const extra = state.drift && state.reviews.length ? 'changed' : ''
-          return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\n${extra}`
+          return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\n${extra}\n  ○ not approved yet — applying 2 changes\n`
         }
         assert.equal(args[3], 'create')
         assert.deepEqual(args.slice(8, 14), ['--type', state.size ?? 'small', '--ttl', state.ttl ?? '30m', '--on-timeout', 'stop'])
@@ -349,4 +349,66 @@ test('worker reopens a Git workspace, cancels paid resume and requires a fresh d
   await action('delete', confirmation)
   await until('ready')
   assert.equal((await handlers.snapshot()).cloudInstances[0].phase, 'deleted')
+})
+
+test('new cloud names isolate the same Mission across accounts', async (t) => {
+  const { state, opts, execute } = await fixture(t)
+  await execute('ensure')
+  const first = state.row.name
+  assert.match(first, /^cloud-mission-[a-f0-9]{16}$/)
+  state.row = null
+  opts.account = 'other-account'
+  await execute('ensure')
+  assert.notEqual(state.row.name, first)
+})
+
+test('inventory cannot associate a single cloud ID with two names', async (t) => {
+  const { opts, execute } = await fixture(t)
+  await execute('ensure')
+  const list = opts.inventory
+  opts.inventory = async () => {
+    const snapshot = await list()
+    snapshot.rows.push({ ...snapshot.rows[0], name: 'renamed' })
+    return snapshot
+  }
+  await assert.rejects(execute('reconnect'), /identity_conflict/)
+})
+
+test('closing the backend during approval prevents provisioning', async (t) => {
+  const { state, opts } = await fixture(t)
+  const backend = cloudInstances({ ...opts, review: async () => {
+    backend.close()
+    return true
+  } })
+  await assert.rejects(backend({ instanceId, action: 'ensure' }), /cancelled/)
+  assert.ok(state.calls.every((args) => args[3] === 'plan'))
+})
+
+test('a configuration change during the second plan blocks creation even with identical output', async (t) => {
+  const { state, opts, dir } = await fixture(t)
+  const file = join(dir, 'example.yaml')
+  await writeFile(file, 'name: example\n', { mode: 0o600 })
+  const run = opts.run
+  opts.run = async (tool, args) => {
+    const result = await run(tool, args)
+    if (args[3] === 'plan' && state.reviews.length) await writeFile(file, 'name: changed\n')
+    return result
+  }
+  await assert.rejects(cloudInstances(opts)({ action: 'ensure', instanceId }, [file]), /configuration_changed/)
+  assert.equal(state.calls.length, 2)
+  assert.ok(state.calls.every((args) => args[3] === 'plan'))
+})
+
+test('cancellation during the final plan prevents a chargeable create', async (t) => {
+  const { state, opts } = await fixture(t)
+  const controller = new AbortController()
+  const run = opts.run
+  opts.run = async (tool, args) => {
+    const result = await run(tool, args)
+    if (args[3] === 'plan' && state.reviews.length) controller.abort()
+    return result
+  }
+  await assert.rejects(cloudInstances(opts)({ action: 'ensure', instanceId }, [], controller.signal), /cancelled/)
+  assert.equal(state.calls.length, 2)
+  assert.ok(state.calls.every((args) => args[3] === 'plan'))
 })

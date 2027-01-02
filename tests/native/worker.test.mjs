@@ -202,9 +202,10 @@ test('cloud checks use draft files and never change local state or return raw ou
     const name = args[6]
     if (mode === 'error') throw Error('private diagnostic')
     if (mode === 'access') throw Error('cloud_access_required')
+    if (mode === 'truncated') return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\n`
     if (mode === 'partial') return 'ENVIRONMENT\n  Name:  ' + name
     if (mode === 'changed') await writeFile(file, 'agent: changed\n')
-    return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\nprivate output\n`
+    return `ENVIRONMENT\n  Name:  ${name}\n\nSANDBOX\n  + ${name}\nprivate output\n  ○ not approved yet — applying 2 changes\n`
   })
   const before = await handlers.snapshot()
   const check = (files = [file]) => handlers.checkCloudPlan({ files })
@@ -224,11 +225,11 @@ test('cloud checks use draft files and never change local state or return raw ou
   assert.match(calls[1][8], /\/shell\.yaml$/)
   for (const [scenario, expected] of [
     ['access', 'cloud_access_required'], ['error', 'unavailable'],
-    ['partial', 'unavailable'], ['changed', 'changed']
+    ['partial', 'unavailable'], ['truncated', 'unavailable'], ['changed', 'changed']
   ]) {
     mode = scenario
     assert.equal(await check(), expected)
   }
-  assert.equal(calls.length, 6)
+  assert.equal(calls.length, 7)
   assert.deepEqual(await handlers.snapshot(), before)
 })

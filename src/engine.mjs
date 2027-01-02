@@ -58,8 +58,9 @@ export class Engine {
           : await workspace.gitContext(run, hints)
         : undefined
     const label = sandboxLabel(instanceId, git)
-    const sandboxName = previous?.sandboxName ?? label
-    if (previous && sandboxName !== label)
+    const selectedLabel = sbx.label ? sbx.label(instanceId, git) : label
+    const sandboxName = previous?.sandboxName ?? selectedLabel
+    if (previous && sandboxName !== label && sandboxName !== selectedLabel)
       requireMatch(sandboxName === 'sbxo-' + hash(instanceId).slice(0, 32))
     if (previous?.phase === 'deleted') {
       if (
@@ -81,14 +82,12 @@ export class Engine {
     )
       throw Error('approval_required')
     // Never hold the account store lock while waiting for a billing decision.
-    let resumeId
     if (action === 'resume' && sbx.reviewResume) {
       if (!previous?.sandboxId || !['ready', 'suspended'].includes(previous.phase)) throw Error('recovery_required')
       const row = await sbx.inspect(run, sandboxName, previous.sandboxId)
       requireMatch(row?.id === previous.sandboxId && row.name === sandboxName)
       if (row.state !== 'stopped' || row.sessions !== 0) throw Error('state_conflict')
       await sbx.reviewResume(previous, signal)
-      resumeId = previous.sandboxId
     }
     let approvalHash
     let approved
@@ -108,7 +107,8 @@ export class Engine {
       if (signal?.aborted) throw Error('cancelled')
       let st = await store.read(instanceId)
       if (Boolean(previous) !== Boolean(st)) throw Error('state_changed')
-      if (resumeId) requireMatch(st?.sandboxId === resumeId && st.phase === previous.phase)
+      if (previous) requireMatch(st.sandboxId === previous.sandboxId)
+      if (action === 'resume' && sbx.reviewResume) requireMatch(st.phase === previous.phase)
       const fresh = !st
       const checkProfile = async () => {
         if ((await this.buildProfile(dir, paths, Boolean(previous))).profileHash !== profileHash)
@@ -161,7 +161,7 @@ export class Engine {
         await checkProfile()
       }
       const inspect = async () => {
-        const info = await sbx.inspect(run, sandboxName)
+        const info = await sbx.inspect(run, sandboxName, st.sandboxId)
         requireMatch(info && info.id === st.sandboxId && info.name === sandboxName)
         return info
       }
@@ -221,7 +221,7 @@ export class Engine {
             st.sandboxId = id
             st.phase = 'connecting'
             await store.write(st)
-          })
+          }, checkProfile)
           requireMatch(!st.sandboxId || detachedId === st.sandboxId)
           st.sandboxId = detachedId
           requireMatch(validId(st.sandboxId))

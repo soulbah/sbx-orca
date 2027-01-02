@@ -12,7 +12,7 @@ Cloud file paths have a separate draft. Keep it empty for the default shell, or 
 
 ## Maintainer checklist before a live beta
 
-1. Use a disposable account authorized for cloud testing. Confirm the SBX release, signed-in account identifier, effective billing scope and supported timeout actions. Check access with the plan first.
+1. Use a disposable account authorized for cloud testing. Confirm the SBX release, signed-in account identifier, effective billing scope and supported timeout actions. Check access with the plan first. Verify the final approval line against SBX v0.57.0. The preview rejects incomplete or unfamiliar plan output.
 2. Implement and verify the live inventory adapter against actual SBX output. It must distinguish a complete, account-bound listing from partial results. Confirm the exact ID returned by creation, canonical names, session counts, detached status, transitions and expiry. Never infer ownership from a name.
 3. Confirm that Docker accepts the bundled kit and supports private TCP forwarding through its SSH alias with strict host key checks. Confirm the listening address inside the guest, no public endpoint and no new SSH configuration written by the plugin. Verify how Docker counts the tunnel when suspending.
 4. Verify size and stop-on-timeout settings on a disposable instance, including remaining lifetime and charges after resume. Check scoped secret cleanup separately. Keep creation disabled if any required evidence is missing.
